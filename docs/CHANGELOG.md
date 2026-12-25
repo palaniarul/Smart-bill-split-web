@@ -111,3 +111,15 @@ All notable changes and milestone transitions are documented here. Format follow
 - **M6.1:** CLOSED (2026-12-24).
 - **M6.2:** **CLOSED** — Owner formally approved Rev 5 on 2026-12-25. All approved M6.2 technical decisions remain preserved verbatim.
 - **M6.3:** **AUTHORIZED** — Phase 0 implementation planning completed (`docs/reports/M6_3_PHASE_0_IMPLEMENTATION_PLAN.md`). No application code, tests, dependencies, schema, or migrations modified.
+
+### Closed — M6.3.1 Core Backup & Validation — 2026-12-25
+- Owner formally closed **M6.3.1** following verification of all 7 Dexie v2 stores (`trips`, `friends`, `tripFriends`, `categories`, `expenses`, `expenseParticipants`, `settlements`), canonical SHA-256 integrity, strict zero-dependency validator, read-only export/import preparation, and correction report (`docs/reports/M6_3_1_OWNER_REVIEW_CORRECTION_REPORT.md`).
+
+### Added — M6.3.2 Recovery Foundation & Complete Coordination — 2026-12-25
+- Added pure-TS recovery types, typed errors, and strict Rev 3 validators (`src/domain/backup/recoveryTypes.ts`).
+- Added separate Dexie recovery database `smart-split-bills-recovery-db` (`recoverySchemaVersion = 1`) with `on('populate')`-only initialization and fail-closed `readAuthoritativeRecoveryState()` (`src/data/database/recoverySchema.ts`).
+- Added single canonical coordinator `src/data/coordination/ledgerCoordinator.ts` using Web Lock `'ssb-ledger-mutation'` with fail-closed behavior when `navigator.locks` is unavailable, stale-generation rejection, active-barrier rejection, non-reentrancy, and zero `localStorage` fallback.
+- Wrapped all 18 production mutation paths (`DexieTripRepository` [2], `DexieFriendRepository` [6], `DexieExpenseRepository` [5], `DexieSettlementRepository` [4], `ensureSeedCategories` [1]); kept production Dexie schema `v2` unchanged and preserved read-only health/export availability when writes are paused.
+- Added recovery validation, recovery DB, coordinator, and static/behavioral 18-path coverage audit tests (`tests/unit/recoveryMetadataValidation.test.ts`, `tests/integration/recoveryDatabase.test.ts`, `tests/integration/ledgerCoordinator.test.ts`, `tests/unit/coordinationCoverageAudit.test.ts`, plus test-only `tests/helpers/inMemoryWebLocks.ts`).
+- Saved report: `docs/reports/M6_3_2_RECOVERY_AND_COORDINATION_REPORT.md`. **Destructive restore NOT enabled; M6.3.3 NOT started.**
+

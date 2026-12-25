@@ -10,6 +10,10 @@ import {
   type Trip,
   type TripFriend,
 } from '../../domain/entities/types';
+import {
+  getDefaultLedgerCoordinator,
+  type LedgerCoordinator,
+} from '../coordination/ledgerCoordinator';
 
 export const DEFAULT_DATABASE_NAME = 'smart-split-bills-db';
 export const CURRENT_SCHEMA_VERSION = 2;
@@ -148,13 +152,18 @@ export function createDatabase(databaseName: string = DEFAULT_DATABASE_NAME): Sm
 /**
  * Ensures default categories exist without overwriting user-added/customized records.
  */
-export async function ensureSeedCategories(db: SmartSplitBillsDB): Promise<void> {
-  await db.transaction('rw', db.categories, async () => {
-    for (const category of DEFAULT_CATEGORIES) {
-      const existing = await db.categories.get(category.id);
-      if (!existing) {
-        await db.categories.put(category);
+export async function ensureSeedCategories(
+  db: SmartSplitBillsDB,
+  coordinator: LedgerCoordinator = getDefaultLedgerCoordinator(),
+): Promise<void> {
+  await coordinator.runCoordinatedMutation('database.ensureSeedCategories', async () => {
+    await db.transaction('rw', db.categories, async () => {
+      for (const category of DEFAULT_CATEGORIES) {
+        const existing = await db.categories.get(category.id);
+        if (!existing) {
+          await db.categories.put(category);
+        }
       }
-    }
+    });
   });
 }

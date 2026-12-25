@@ -31,6 +31,11 @@ import {
   type SmartSplitBillsDB,
 } from '../database/schema';
 import {
+  getDefaultLedgerCoordinator,
+  type LedgerCoordinator,
+} from '../coordination/ledgerCoordinator';
+import { isCoordinationError } from '../../domain/backup/recoveryTypes';
+import {
   RepositoryValidationError,
   type CategoryRepository,
   type DatabaseHealthRepository,
@@ -61,7 +66,10 @@ function firstErrorMessage(errors: Readonly<Record<string, string>>, fallback: s
 }
 
 export class DexieTripRepository implements TripRepository {
-  constructor(private readonly db: SmartSplitBillsDB) {}
+  constructor(
+    private readonly db: SmartSplitBillsDB,
+    private readonly coordinator: LedgerCoordinator = getDefaultLedgerCoordinator(),
+  ) {}
 
   async getById(id: EntityId): Promise<Trip | undefined> {
     return this.db.trips.get(id);
@@ -80,32 +88,34 @@ export class DexieTripRepository implements TripRepository {
   }
 
   async create(input: TripInput): Promise<Trip> {
-    const validation = validateTripInput(input);
-    if (!validation.ok) {
-      throw new RepositoryValidationError(
-        firstErrorMessage(validation.errors, 'Invalid trip details.'),
-        validation.errors,
-      );
-    }
+    return this.coordinator.runCoordinatedMutation('trip.create', async () => {
+      const validation = validateTripInput(input);
+      if (!validation.ok) {
+        throw new RepositoryValidationError(
+          firstErrorMessage(validation.errors, 'Invalid trip details.'),
+          validation.errors,
+        );
+      }
 
-    const timestamp = nowUtcIso();
-    const trip: Trip = {
-      id: generateEntityId(),
-      name: validation.value.name,
-      description: validation.value.description,
-      currencyCode: validation.value.currencyCode,
-      currencyExponent: validation.value.currencyExponent,
-      startDate: validation.value.startDate,
-      endDate: validation.value.endDate,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-      archivedAt: null,
-    };
+      const timestamp = nowUtcIso();
+      const trip: Trip = {
+        id: generateEntityId(),
+        name: validation.value.name,
+        description: validation.value.description,
+        currencyCode: validation.value.currencyCode,
+        currencyExponent: validation.value.currencyExponent,
+        startDate: validation.value.startDate,
+        endDate: validation.value.endDate,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        archivedAt: null,
+      };
 
-    await this.db.transaction('rw', this.db.trips, async () => {
-      await this.db.trips.add(trip);
+      await this.db.transaction('rw', this.db.trips, async () => {
+        await this.db.trips.add(trip);
+      });
+      return trip;
     });
-    return trip;
   }
 
   async hasLedgerHistory(tripId: EntityId): Promise<boolean> {
@@ -117,59 +127,64 @@ export class DexieTripRepository implements TripRepository {
   }
 
   async update(id: EntityId, input: TripInput): Promise<Trip> {
-    const validation = validateTripInput(input);
-    if (!validation.ok) {
-      throw new RepositoryValidationError(
-        firstErrorMessage(validation.errors, 'Invalid trip details.'),
-        validation.errors,
-      );
-    }
+    return this.coordinator.runCoordinatedMutation('trip.update', async () => {
+      const validation = validateTripInput(input);
+      if (!validation.ok) {
+        throw new RepositoryValidationError(
+          firstErrorMessage(validation.errors, 'Invalid trip details.'),
+          validation.errors,
+        );
+      }
 
-    return this.db.transaction(
-      'rw',
-      [this.db.trips, this.db.expenses, this.db.settlements],
-      async () => {
-        const existing = await this.db.trips.get(id);
-        if (!existing) {
-          throw new RepositoryValidationError('Trip not found.');
-        }
-
-        const currencyChanged = validation.value.currencyCode !== existing.currencyCode;
-        const exponentChanged = validation.value.currencyExponent !== existing.currencyExponent;
-        if (currencyChanged || exponentChanged) {
-          const [expenseCount, settlementCount] = await Promise.all([
-            this.db.expenses.where('tripId').equals(id).count(),
-            this.db.settlements.where('tripId').equals(id).count(),
-          ]);
-          if (expenseCount > 0 || settlementCount > 0) {
-            const msg =
-              'Trip currency cannot be changed after expenses or settlements have been recorded (including deleted records).';
-            const fieldErrors: Record<string, string> = {};
-            if (currencyChanged) fieldErrors.currencyCode = msg;
-            if (exponentChanged) fieldErrors.currencyExponent = msg;
-            throw new RepositoryValidationError(msg, fieldErrors);
+      return this.db.transaction(
+        'rw',
+        [this.db.trips, this.db.expenses, this.db.settlements],
+        async () => {
+          const existing = await this.db.trips.get(id);
+          if (!existing) {
+            throw new RepositoryValidationError('Trip not found.');
           }
-        }
 
-        const updated: Trip = {
-          ...existing,
-          name: validation.value.name,
-          description: validation.value.description,
-          currencyCode: validation.value.currencyCode,
-          currencyExponent: validation.value.currencyExponent,
-          startDate: validation.value.startDate,
-          endDate: validation.value.endDate,
-          updatedAt: nowUtcIso(),
-        };
-        await this.db.trips.put(updated);
-        return updated;
-      },
-    );
+          const currencyChanged = validation.value.currencyCode !== existing.currencyCode;
+          const exponentChanged = validation.value.currencyExponent !== existing.currencyExponent;
+          if (currencyChanged || exponentChanged) {
+            const [expenseCount, settlementCount] = await Promise.all([
+              this.db.expenses.where('tripId').equals(id).count(),
+              this.db.settlements.where('tripId').equals(id).count(),
+            ]);
+            if (expenseCount > 0 || settlementCount > 0) {
+              const msg =
+                'Trip currency cannot be changed after expenses or settlements have been recorded (including deleted records).';
+              const fieldErrors: Record<string, string> = {};
+              if (currencyChanged) fieldErrors.currencyCode = msg;
+              if (exponentChanged) fieldErrors.currencyExponent = msg;
+              throw new RepositoryValidationError(msg, fieldErrors);
+            }
+          }
+
+          const updated: Trip = {
+            ...existing,
+            name: validation.value.name,
+            description: validation.value.description,
+            currencyCode: validation.value.currencyCode,
+            currencyExponent: validation.value.currencyExponent,
+            startDate: validation.value.startDate,
+            endDate: validation.value.endDate,
+            updatedAt: nowUtcIso(),
+          };
+          await this.db.trips.put(updated);
+          return updated;
+        },
+      );
+    });
   }
 }
 
 export class DexieFriendRepository implements FriendRepository {
-  constructor(private readonly db: SmartSplitBillsDB) {}
+  constructor(
+    private readonly db: SmartSplitBillsDB,
+    private readonly coordinator: LedgerCoordinator = getDefaultLedgerCoordinator(),
+  ) {}
 
   async getById(id: EntityId): Promise<Friend | undefined> {
     return this.db.friends.get(id);
@@ -234,181 +249,193 @@ export class DexieFriendRepository implements FriendRepository {
   }
 
   async create(input: FriendInput): Promise<Friend> {
-    const validation = validateFriendInput(input);
-    if (!validation.ok) {
-      throw new RepositoryValidationError(
-        firstErrorMessage(validation.errors, 'Invalid friend details.'),
-        validation.errors,
-      );
-    }
+    return this.coordinator.runCoordinatedMutation('friend.create', async () => {
+      const validation = validateFriendInput(input);
+      if (!validation.ok) {
+        throw new RepositoryValidationError(
+          firstErrorMessage(validation.errors, 'Invalid friend details.'),
+          validation.errors,
+        );
+      }
 
-    const timestamp = nowUtcIso();
-    const friend: Friend = {
-      id: generateEntityId(),
-      displayName: validation.value.displayName,
-      paymentHandle: validation.value.paymentHandle,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-      archivedAt: null,
-    };
+      const timestamp = nowUtcIso();
+      const friend: Friend = {
+        id: generateEntityId(),
+        displayName: validation.value.displayName,
+        paymentHandle: validation.value.paymentHandle,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        archivedAt: null,
+      };
 
-    await this.db.transaction('rw', this.db.friends, async () => {
-      await this.db.friends.add(friend);
+      await this.db.transaction('rw', this.db.friends, async () => {
+        await this.db.friends.add(friend);
+      });
+      return friend;
     });
-    return friend;
   }
 
   async update(id: EntityId, input: FriendInput): Promise<Friend> {
-    const validation = validateFriendInput(input);
-    if (!validation.ok) {
-      throw new RepositoryValidationError(
-        firstErrorMessage(validation.errors, 'Invalid friend details.'),
-        validation.errors,
-      );
-    }
-
-    return this.db.transaction('rw', this.db.friends, async () => {
-      const existing = await this.db.friends.get(id);
-      if (!existing) {
-        throw new RepositoryValidationError('Friend not found.');
+    return this.coordinator.runCoordinatedMutation('friend.update', async () => {
+      const validation = validateFriendInput(input);
+      if (!validation.ok) {
+        throw new RepositoryValidationError(
+          firstErrorMessage(validation.errors, 'Invalid friend details.'),
+          validation.errors,
+        );
       }
-      const updated: Friend = {
-        ...existing,
-        displayName: validation.value.displayName,
-        paymentHandle: validation.value.paymentHandle,
-        updatedAt: nowUtcIso(),
-      };
-      await this.db.friends.put(updated);
-      return updated;
+
+      return this.db.transaction('rw', this.db.friends, async () => {
+        const existing = await this.db.friends.get(id);
+        if (!existing) {
+          throw new RepositoryValidationError('Friend not found.');
+        }
+        const updated: Friend = {
+          ...existing,
+          displayName: validation.value.displayName,
+          paymentHandle: validation.value.paymentHandle,
+          updatedAt: nowUtcIso(),
+        };
+        await this.db.friends.put(updated);
+        return updated;
+      });
     });
   }
 
   async archive(id: EntityId): Promise<Friend> {
-    return this.db.transaction('rw', this.db.friends, async () => {
-      const existing = await this.db.friends.get(id);
-      if (!existing) {
-        throw new RepositoryValidationError('Friend not found.');
-      }
-      if (existing.archivedAt !== null) {
-        return existing;
-      }
-      const timestamp = nowUtcIso();
-      const archived: Friend = {
-        ...existing,
-        archivedAt: timestamp,
-        updatedAt: timestamp,
-      };
-      await this.db.friends.put(archived);
-      return archived;
-    });
+    return this.coordinator.runCoordinatedMutation('friend.archive', async () =>
+      this.db.transaction('rw', this.db.friends, async () => {
+        const existing = await this.db.friends.get(id);
+        if (!existing) {
+          throw new RepositoryValidationError('Friend not found.');
+        }
+        if (existing.archivedAt !== null) {
+          return existing;
+        }
+        const timestamp = nowUtcIso();
+        const archived: Friend = {
+          ...existing,
+          archivedAt: timestamp,
+          updatedAt: timestamp,
+        };
+        await this.db.friends.put(archived);
+        return archived;
+      }),
+    );
   }
 
   async restore(id: EntityId): Promise<Friend> {
-    return this.db.transaction('rw', this.db.friends, async () => {
-      const existing = await this.db.friends.get(id);
-      if (!existing) {
-        throw new RepositoryValidationError('Friend not found.');
-      }
-      if (existing.archivedAt === null) {
-        return existing;
-      }
-      const restored: Friend = {
-        ...existing,
-        archivedAt: null,
-        updatedAt: nowUtcIso(),
-      };
-      await this.db.friends.put(restored);
-      return restored;
-    });
+    return this.coordinator.runCoordinatedMutation('friend.restore', async () =>
+      this.db.transaction('rw', this.db.friends, async () => {
+        const existing = await this.db.friends.get(id);
+        if (!existing) {
+          throw new RepositoryValidationError('Friend not found.');
+        }
+        if (existing.archivedAt === null) {
+          return existing;
+        }
+        const restored: Friend = {
+          ...existing,
+          archivedAt: null,
+          updatedAt: nowUtcIso(),
+        };
+        await this.db.friends.put(restored);
+        return restored;
+      }),
+    );
   }
 
   async addToTrip(tripId: EntityId, friendId: EntityId): Promise<TripFriend> {
-    return this.db.transaction(
-      'rw',
-      this.db.trips,
-      this.db.friends,
-      this.db.tripFriends,
-      async () => {
-        const trip = await this.db.trips.get(tripId);
-        if (!trip) {
-          throw new RepositoryValidationError('Trip not found.');
-        }
+    return this.coordinator.runCoordinatedMutation('friend.addToTrip', async () =>
+      this.db.transaction(
+        'rw',
+        this.db.trips,
+        this.db.friends,
+        this.db.tripFriends,
+        async () => {
+          const trip = await this.db.trips.get(tripId);
+          if (!trip) {
+            throw new RepositoryValidationError('Trip not found.');
+          }
 
-        const friend = await this.db.friends.get(friendId);
-        if (!friend) {
-          throw new RepositoryValidationError('Friend not found.');
-        }
-        if (friend.archivedAt !== null) {
-          throw new RepositoryValidationError(
-            'Archived friends cannot be added to new trips. Restore the friend first.',
-          );
-        }
+          const friend = await this.db.friends.get(friendId);
+          if (!friend) {
+            throw new RepositoryValidationError('Friend not found.');
+          }
+          if (friend.archivedAt !== null) {
+            throw new RepositoryValidationError(
+              'Archived friends cannot be added to new trips. Restore the friend first.',
+            );
+          }
 
-        const existingLink = await this.db.tripFriends
-          .where('[tripId+friendId]')
-          .equals([tripId, friendId])
-          .first();
-        if (existingLink) {
-          throw new RepositoryValidationError('This friend is already part of the trip.');
-        }
+          const existingLink = await this.db.tripFriends
+            .where('[tripId+friendId]')
+            .equals([tripId, friendId])
+            .first();
+          if (existingLink) {
+            throw new RepositoryValidationError('This friend is already part of the trip.');
+          }
 
-        const timestamp = nowUtcIso();
-        const link: TripFriend = {
-          id: generateEntityId(),
-          tripId,
-          friendId,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-          archivedAt: null,
-        };
-        await this.db.tripFriends.add(link);
-        return link;
-      },
+          const timestamp = nowUtcIso();
+          const link: TripFriend = {
+            id: generateEntityId(),
+            tripId,
+            friendId,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            archivedAt: null,
+          };
+          await this.db.tripFriends.add(link);
+          return link;
+        },
+      ),
     );
   }
 
   async createAndAddToTrip(tripId: EntityId, input: FriendInput): Promise<FriendWithLink> {
-    const validation = validateFriendInput(input);
-    if (!validation.ok) {
-      throw new RepositoryValidationError(
-        firstErrorMessage(validation.errors, 'Invalid friend details.'),
-        validation.errors,
+    return this.coordinator.runCoordinatedMutation('friend.createAndAddToTrip', async () => {
+      const validation = validateFriendInput(input);
+      if (!validation.ok) {
+        throw new RepositoryValidationError(
+          firstErrorMessage(validation.errors, 'Invalid friend details.'),
+          validation.errors,
+        );
+      }
+
+      return this.db.transaction(
+        'rw',
+        this.db.trips,
+        this.db.friends,
+        this.db.tripFriends,
+        async () => {
+          const trip = await this.db.trips.get(tripId);
+          if (!trip) {
+            throw new RepositoryValidationError('Trip not found.');
+          }
+
+          const timestamp = nowUtcIso();
+          const friend: Friend = {
+            id: generateEntityId(),
+            displayName: validation.value.displayName,
+            paymentHandle: validation.value.paymentHandle,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            archivedAt: null,
+          };
+          const link: TripFriend = {
+            id: generateEntityId(),
+            tripId,
+            friendId: friend.id,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            archivedAt: null,
+          };
+          await this.db.friends.add(friend);
+          await this.db.tripFriends.add(link);
+          return { friend, link };
+        },
       );
-    }
-
-    return this.db.transaction(
-      'rw',
-      this.db.trips,
-      this.db.friends,
-      this.db.tripFriends,
-      async () => {
-        const trip = await this.db.trips.get(tripId);
-        if (!trip) {
-          throw new RepositoryValidationError('Trip not found.');
-        }
-
-        const timestamp = nowUtcIso();
-        const friend: Friend = {
-          id: generateEntityId(),
-          displayName: validation.value.displayName,
-          paymentHandle: validation.value.paymentHandle,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-          archivedAt: null,
-        };
-        const link: TripFriend = {
-          id: generateEntityId(),
-          tripId,
-          friendId: friend.id,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-          archivedAt: null,
-        };
-        await this.db.friends.add(friend);
-        await this.db.tripFriends.add(link);
-        return { friend, link };
-      },
-    );
+    });
   }
 }
 
@@ -440,7 +467,10 @@ function sortParticipantsDeterministic(
 }
 
 export class DexieExpenseRepository implements ExpenseRepository {
-  constructor(private readonly db: SmartSplitBillsDB) {}
+  constructor(
+    private readonly db: SmartSplitBillsDB,
+    private readonly coordinator: LedgerCoordinator = getDefaultLedgerCoordinator(),
+  ) {}
 
   async getWithParticipants(expenseId: EntityId): Promise<ExpenseWithParticipants | undefined> {
     const expense = await this.db.expenses.get(expenseId);
@@ -484,9 +514,10 @@ export class DexieExpenseRepository implements ExpenseRepository {
   }
 
   async create(input: ExpenseInput): Promise<ExpenseWithParticipants> {
-    return this.db.transaction(
-      'rw',
-      [
+    return this.coordinator.runCoordinatedMutation('expense.create', async () =>
+      this.db.transaction(
+        'rw',
+        [
         this.db.trips,
         this.db.friends,
         this.db.tripFriends,
@@ -573,13 +604,15 @@ export class DexieExpenseRepository implements ExpenseRepository {
         await this.db.expenseParticipants.bulkAdd(participants);
         return { expense, participants: sortParticipantsDeterministic(participants) };
       },
+    ),
     );
   }
 
   async update(expenseId: EntityId, input: ExpenseInput): Promise<ExpenseWithParticipants> {
-    return this.db.transaction(
-      'rw',
-      [
+    return this.coordinator.runCoordinatedMutation('expense.update', async () =>
+      this.db.transaction(
+        'rw',
+        [
         this.db.trips,
         this.db.friends,
         this.db.tripFriends,
@@ -680,53 +713,59 @@ export class DexieExpenseRepository implements ExpenseRepository {
           participants: sortParticipantsDeterministic(updatedParticipants),
         };
       },
+    ),
     );
   }
 
   async softDelete(expenseId: EntityId): Promise<Expense> {
-    return this.db.transaction('rw', this.db.expenses, async () => {
-      const existing = await this.db.expenses.get(expenseId);
-      if (!existing) {
-        throw new RepositoryValidationError('Expense not found.');
-      }
-      if (existing.deletedAt !== null) {
-        return existing;
-      }
-      const timestamp = nowUtcIso();
-      const deleted: Expense = {
-        ...existing,
-        deletedAt: timestamp,
-        updatedAt: timestamp,
-      };
-      await this.db.expenses.put(deleted);
-      return deleted;
-    });
+    return this.coordinator.runCoordinatedMutation('expense.softDelete', async () =>
+      this.db.transaction('rw', this.db.expenses, async () => {
+        const existing = await this.db.expenses.get(expenseId);
+        if (!existing) {
+          throw new RepositoryValidationError('Expense not found.');
+        }
+        if (existing.deletedAt !== null) {
+          return existing;
+        }
+        const timestamp = nowUtcIso();
+        const deleted: Expense = {
+          ...existing,
+          deletedAt: timestamp,
+          updatedAt: timestamp,
+        };
+        await this.db.expenses.put(deleted);
+        return deleted;
+      }),
+    );
   }
 
   async restore(expenseId: EntityId): Promise<Expense> {
-    return this.db.transaction('rw', this.db.expenses, async () => {
-      const existing = await this.db.expenses.get(expenseId);
-      if (!existing) {
-        throw new RepositoryValidationError('Expense not found.');
-      }
-      if (existing.deletedAt === null) {
-        return existing;
-      }
-      const restored: Expense = {
-        ...existing,
-        deletedAt: null,
-        updatedAt: nowUtcIso(),
-      };
-      await this.db.expenses.put(restored);
-      return restored;
-    });
+    return this.coordinator.runCoordinatedMutation('expense.restore', async () =>
+      this.db.transaction('rw', this.db.expenses, async () => {
+        const existing = await this.db.expenses.get(expenseId);
+        if (!existing) {
+          throw new RepositoryValidationError('Expense not found.');
+        }
+        if (existing.deletedAt === null) {
+          return existing;
+        }
+        const restored: Expense = {
+          ...existing,
+          deletedAt: null,
+          updatedAt: nowUtcIso(),
+        };
+        await this.db.expenses.put(restored);
+        return restored;
+      }),
+    );
   }
 
   async saveAtomic(record: ExpenseWithParticipants): Promise<void> {
     const { expense, participants } = record;
-    await this.db.transaction(
-      'rw',
-      [
+    await this.coordinator.runCoordinatedMutation('expense.saveAtomic', async () =>
+      this.db.transaction(
+        'rw',
+        [
         this.db.trips,
         this.db.friends,
         this.db.tripFriends,
@@ -864,6 +903,7 @@ export class DexieExpenseRepository implements ExpenseRepository {
         await this.db.expenseParticipants.where('expenseId').equals(expense.id).delete();
         await this.db.expenseParticipants.bulkAdd(normalizedParticipants);
       },
+    ),
     );
   }
 }
@@ -878,7 +918,10 @@ function sortSettlementsNewestFirst(settlements: readonly Settlement[]): readonl
 }
 
 export class DexieSettlementRepository implements SettlementRepository {
-  constructor(private readonly db: SmartSplitBillsDB) {}
+  constructor(
+    private readonly db: SmartSplitBillsDB,
+    private readonly coordinator: LedgerCoordinator = getDefaultLedgerCoordinator(),
+  ) {}
 
   async getById(id: EntityId): Promise<Settlement | undefined> {
     return this.db.settlements.get(id);
@@ -908,9 +951,10 @@ export class DexieSettlementRepository implements SettlementRepository {
     const trimmedId = idempotencyId?.trim() ?? '';
     const targetId = trimmedId.length > 0 ? trimmedId : generateEntityId();
 
-    return this.db.transaction(
-      'rw',
-      [this.db.trips, this.db.friends, this.db.tripFriends, this.db.settlements],
+    return this.coordinator.runCoordinatedMutation('settlement.create', async () =>
+      this.db.transaction(
+        'rw',
+        [this.db.trips, this.db.friends, this.db.tripFriends, this.db.settlements],
       async () => {
         if (trimmedId.length > 0) {
           const existing = await this.db.settlements.get(trimmedId);
@@ -990,52 +1034,58 @@ export class DexieSettlementRepository implements SettlementRepository {
         await this.db.settlements.add(settlement);
         return settlement;
       },
+    ),
     );
   }
 
   async softDelete(settlementId: EntityId): Promise<Settlement> {
-    return this.db.transaction('rw', this.db.settlements, async () => {
-      const existing = await this.db.settlements.get(settlementId);
-      if (!existing) {
-        throw new RepositoryValidationError('Settlement not found.');
-      }
-      if (existing.deletedAt !== null) {
-        return existing;
-      }
-      const timestamp = nowUtcIso();
-      const deleted: Settlement = {
-        ...existing,
-        deletedAt: timestamp,
-        updatedAt: timestamp,
-      };
-      await this.db.settlements.put(deleted);
-      return deleted;
-    });
+    return this.coordinator.runCoordinatedMutation('settlement.softDelete', async () =>
+      this.db.transaction('rw', this.db.settlements, async () => {
+        const existing = await this.db.settlements.get(settlementId);
+        if (!existing) {
+          throw new RepositoryValidationError('Settlement not found.');
+        }
+        if (existing.deletedAt !== null) {
+          return existing;
+        }
+        const timestamp = nowUtcIso();
+        const deleted: Settlement = {
+          ...existing,
+          deletedAt: timestamp,
+          updatedAt: timestamp,
+        };
+        await this.db.settlements.put(deleted);
+        return deleted;
+      }),
+    );
   }
 
   async restore(settlementId: EntityId): Promise<Settlement> {
-    return this.db.transaction('rw', this.db.settlements, async () => {
-      const existing = await this.db.settlements.get(settlementId);
-      if (!existing) {
-        throw new RepositoryValidationError('Settlement not found.');
-      }
-      if (existing.deletedAt === null) {
-        return existing;
-      }
-      const restored: Settlement = {
-        ...existing,
-        deletedAt: null,
-        updatedAt: nowUtcIso(),
-      };
-      await this.db.settlements.put(restored);
-      return restored;
-    });
+    return this.coordinator.runCoordinatedMutation('settlement.restore', async () =>
+      this.db.transaction('rw', this.db.settlements, async () => {
+        const existing = await this.db.settlements.get(settlementId);
+        if (!existing) {
+          throw new RepositoryValidationError('Settlement not found.');
+        }
+        if (existing.deletedAt === null) {
+          return existing;
+        }
+        const restored: Settlement = {
+          ...existing,
+          deletedAt: null,
+          updatedAt: nowUtcIso(),
+        };
+        await this.db.settlements.put(restored);
+        return restored;
+      }),
+    );
   }
 
   async save(settlement: Settlement): Promise<void> {
-    await this.db.transaction(
-      'rw',
-      [this.db.trips, this.db.friends, this.db.tripFriends, this.db.settlements],
+    await this.coordinator.runCoordinatedMutation('settlement.save', async () =>
+      this.db.transaction(
+        'rw',
+        [this.db.trips, this.db.friends, this.db.tripFriends, this.db.settlements],
       async () => {
         const trip = await this.db.trips.get(settlement.tripId);
         if (!trip) {
@@ -1123,18 +1173,30 @@ export class DexieSettlementRepository implements SettlementRepository {
           status: 'RECORDED',
         });
       },
+    ),
     );
   }
 }
 
 export class DexieDatabaseHealthRepository implements DatabaseHealthRepository {
-  constructor(private readonly db: SmartSplitBillsDB) {}
+  constructor(
+    private readonly db: SmartSplitBillsDB,
+    private readonly coordinator: LedgerCoordinator = getDefaultLedgerCoordinator(),
+  ) {}
 
   async getHealthSnapshot(): Promise<DatabaseHealthSnapshot> {
     if (!this.db.isOpen()) {
       await this.db.open();
     }
-    await ensureSeedCategories(this.db);
+    try {
+      await ensureSeedCategories(this.db, this.coordinator);
+    } catch (error) {
+      // Read-only health checks and external backup export must stay available
+      // even when coordinated writes are paused.
+      if (!isCoordinationError(error)) {
+        throw error;
+      }
+    }
 
     const [trips, friends, tripFriends, categories, expenses, expenseParticipants, settlements] =
       await Promise.all([

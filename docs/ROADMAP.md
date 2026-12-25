@@ -1,6 +1,6 @@
 # Development Roadmap — Smart Split Bills (Web-First)
 
-**Status:** M0–M5 Closed | M6.1 Closed | **M6.2 CLOSED (Rev 5 Approved 2026-12-25)** | **M6.3 AUTHORIZED — Planning Phase 0**  
+**Status:** M0–M5 Closed | M6.1 Closed | M6.2 CLOSED (Rev 5 Approved 2026-12-25) | **M6.3.1 Closed | M6.3.2 Complete (Awaiting Owner Review)**  
 Every milestone ends with a Markdown report under `docs/reports/` and requires owner review before starting the next milestone.
 
 ---
@@ -86,7 +86,9 @@ Every milestone ends with a Markdown report under `docs/reports/` and requires o
 - **Objective:** Protect local data and bridge Web ↔ Android via offline, versioned JSON backup and full-replacement atomic restore.
 - **M6.1 — Backup and Restore Requirements & Design:** **Formally Approved & Closed (2026-12-24).** Complete application backup across all 7 Dexie v2 stores (preserving IDs, timestamps, archived friends, soft-deleted records, shares, and currency settings), versioned JSON with independent backup schema version, full replacement restore only, strict validation & integrity metadata, offline-only atomic restore, and no cloud/sync/merge/selective restore in M6 MVP. See [docs/BACKUP_RESTORE.md](BACKUP_RESTORE.md) and [docs/reports/M6_1_BACKUP_AND_RESTORE_REQUIREMENTS_REPORT.md](reports/M6_1_BACKUP_AND_RESTORE_REQUIREMENTS_REPORT.md).
 - **M6.2 — Detailed Technical Design *(CLOSED — Owner Approved Rev 5 on 2026-12-25)*:** Preserves all Rev 4 decisions (`OD-05`, `OD-09`, `APP_VERSION = "0.0.0"`, fail-closed Web Locks, durable active-restore barrier, atomic finalization, 6-boundary crash analysis, 18-path coordination scope + automated M6.3 audit) and Rev 5 operational safety clarifications (old-tab restore precondition and recovery metadata fail-closed policy). See [docs/BACKUP_RESTORE.md](BACKUP_RESTORE.md) and [docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md](reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md).
-- **M6.3 — Implementation *(AUTHORIZED — Phase 0 Implementation Planning Underway; awaiting sequence approval before code changes)*.** See [docs/reports/M6_3_PHASE_0_IMPLEMENTATION_PLAN.md](reports/M6_3_PHASE_0_IMPLEMENTATION_PLAN.md).
+- **M6.3 — Implementation (M6.3 Lite Rev 3):**
+  - **M6.3.1 — Core Backup & Validation:** **Formally Closed (2026-12-25).** See [docs/reports/M6_3_1_CORE_BACKUP_AND_VALIDATION_REPORT.md](reports/M6_3_1_CORE_BACKUP_AND_VALIDATION_REPORT.md) and [docs/reports/M6_3_1_OWNER_REVIEW_CORRECTION_REPORT.md](reports/M6_3_1_OWNER_REVIEW_CORRECTION_REPORT.md).
+  - **M6.3.2 — Recovery Foundation & Complete Coordination:** **Complete (2026-12-25) — Awaiting Owner Review.** Separate `smart-split-bills-recovery-db` (v1, `on('populate')`-only), canonical `src/data/coordination/ledgerCoordinator.ts` (`ssb-ledger-mutation`), all 18 production mutation paths wrapped, static + behavioral coverage audit passing, 21/21 M3–M5 integrity tests passing, destructive restore NOT enabled, M6.3.3 NOT started. See [docs/reports/M6_3_2_RECOVERY_AND_COORDINATION_REPORT.md](reports/M6_3_2_RECOVERY_AND_COORDINATION_REPORT.md).
 - **Acceptance Criteria (M6 overall):**
   - Export → wipe → import round-trip succeeds with exact fidelity across all 7 Dexie v2 stores.
   - Invalid, tampered, or unsupported-version backups leave existing IndexedDB untouched.
