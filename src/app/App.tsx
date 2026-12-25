@@ -5,6 +5,7 @@ import {
   DexieDatabaseHealthRepository,
   DexieExpenseRepository,
   DexieFriendRepository,
+  DexieSettlementRepository,
   DexieTripRepository,
 } from '../data/repositories/dexieRepositories';
 import { AppShell } from './AppShell';
@@ -16,6 +17,8 @@ const defaultTripRepo = new DexieTripRepository(defaultDb);
 const defaultFriendRepo = new DexieFriendRepository(defaultDb);
 const defaultCategoryRepo = new DexieCategoryRepository(defaultDb);
 const defaultExpenseRepo = new DexieExpenseRepository(defaultDb);
+const defaultSettlementRepo = new DexieSettlementRepository(defaultDb);
+const loadTripSettlements = (tripId: string) => defaultSettlementRepo.listByTrip(tripId, true);
 
 export function App(): ReactNode {
   return (
@@ -26,6 +29,8 @@ export function App(): ReactNode {
         friendRepository={defaultFriendRepo}
         categoryRepository={defaultCategoryRepo}
         expenseRepository={defaultExpenseRepo}
+        settlementRepository={defaultSettlementRepo}
+        loadTripSettlements={loadTripSettlements}
       />
     </ErrorBoundary>
   );

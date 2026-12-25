@@ -4,6 +4,7 @@ import type {
   Expense,
   ExpenseParticipant,
   Friend,
+  Settlement,
   Trip,
   TripFriend,
 } from '../../domain/entities/types';
@@ -13,6 +14,12 @@ import {
   validateExpenseInput,
   type ExpenseInput,
 } from '../../domain/expenses/moneyAndSplits';
+import {
+  findDuplicateSettlements,
+  validateSettlementInput,
+  type DuplicateSettlementCandidate,
+  type SettlementInput,
+} from '../../domain/settlements/settlementEngine';
 import {
   validateFriendInput,
   validateTripInput,
@@ -34,6 +41,7 @@ import {
   type FriendListOptions,
   type FriendRepository,
   type FriendWithLink,
+  type SettlementRepository,
   type TripRepository,
 } from './interfaces';
 
@@ -711,6 +719,215 @@ export class DexieExpenseRepository implements ExpenseRepository {
         await this.db.expenses.put(expense);
         await this.db.expenseParticipants.where('expenseId').equals(expense.id).delete();
         await this.db.expenseParticipants.bulkAdd(normalizedParticipants);
+      },
+    );
+  }
+}
+
+function sortSettlementsNewestFirst(settlements: readonly Settlement[]): readonly Settlement[] {
+  return [...settlements].sort((a, b) => {
+    if (a.settlementDate !== b.settlementDate) {
+      return b.settlementDate.localeCompare(a.settlementDate);
+    }
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+}
+
+export class DexieSettlementRepository implements SettlementRepository {
+  constructor(private readonly db: SmartSplitBillsDB) {}
+
+  async getById(id: EntityId): Promise<Settlement | undefined> {
+    return this.db.settlements.get(id);
+  }
+
+  async listByTrip(tripId: EntityId, includeDeleted = false): Promise<readonly Settlement[]> {
+    const rows = await this.db.settlements.where('tripId').equals(tripId).toArray();
+    const filtered = includeDeleted ? rows : rows.filter((item) => item.deletedAt === null);
+    return sortSettlementsNewestFirst(filtered);
+  }
+
+  async findDuplicates(candidate: DuplicateSettlementCandidate): Promise<readonly Settlement[]> {
+    const matches = await this.db.settlements
+      .where('[tripId+fromFriendId+toFriendId+amountMinor+settlementDate]')
+      .equals([
+        candidate.tripId,
+        candidate.fromFriendId,
+        candidate.toFriendId,
+        candidate.amountMinor,
+        candidate.settlementDate,
+      ])
+      .toArray();
+    return sortSettlementsNewestFirst(findDuplicateSettlements(matches, candidate));
+  }
+
+  async create(input: SettlementInput, idempotencyId?: EntityId): Promise<Settlement> {
+    const trimmedId = idempotencyId?.trim() ?? '';
+    const targetId = trimmedId.length > 0 ? trimmedId : generateEntityId();
+
+    return this.db.transaction(
+      'rw',
+      [this.db.trips, this.db.friends, this.db.tripFriends, this.db.settlements],
+      async () => {
+        if (trimmedId.length > 0) {
+          const existing = await this.db.settlements.get(trimmedId);
+          if (existing) {
+            return existing;
+          }
+        }
+
+        const trip = await this.db.trips.get(input.tripId);
+        if (!trip) {
+          throw new RepositoryValidationError('Trip not found.', { tripId: 'Trip not found.' });
+        }
+
+        const links = await this.db.tripFriends.where('tripId').equals(trip.id).toArray();
+        const linkedFriendIds = links.map((link) => link.friendId);
+        const linkedFriends =
+          linkedFriendIds.length > 0 ? await this.db.friends.bulkGet(linkedFriendIds) : [];
+        const activeTripFriendIds = new Set<EntityId>();
+        const archivedTripFriendIds = new Set<EntityId>();
+        for (const friend of linkedFriends) {
+          if (!friend) continue;
+          if (friend.archivedAt === null) {
+            activeTripFriendIds.add(friend.id);
+          } else {
+            archivedTripFriendIds.add(friend.id);
+          }
+        }
+
+        if (archivedTripFriendIds.has(input.fromFriendId)) {
+          throw new RepositoryValidationError(
+            'Archived friends cannot be selected as sender for new settlements. Restore the friend first.',
+            { fromFriendId: 'Archived friends cannot be selected for new settlements.' },
+          );
+        }
+        if (archivedTripFriendIds.has(input.toFriendId)) {
+          throw new RepositoryValidationError(
+            'Archived friends cannot be selected as receiver for new settlements. Restore the friend first.',
+            { toFriendId: 'Archived friends cannot be selected for new settlements.' },
+          );
+        }
+
+        const validation = validateSettlementInput(input, {
+          tripCurrencyCode: trip.currencyCode,
+          allowedTripFriendIds: activeTripFriendIds,
+        });
+        if (!validation.ok) {
+          throw new RepositoryValidationError(
+            firstErrorMessage(validation.errors, 'Invalid settlement details.'),
+            validation.errors,
+          );
+        }
+
+        const timestamp = nowUtcIso();
+        const settlement: Settlement = {
+          id: targetId,
+          tripId: validation.value.tripId,
+          fromFriendId: validation.value.fromFriendId,
+          toFriendId: validation.value.toFriendId,
+          amountMinor: validation.value.amountMinor,
+          currencyCode: validation.value.currencyCode,
+          settlementDate: validation.value.settlementDate,
+          paymentMethod: validation.value.paymentMethod,
+          reference: validation.value.reference,
+          notes: validation.value.notes,
+          status: 'RECORDED',
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          deletedAt: null,
+        };
+
+        await this.db.settlements.add(settlement);
+        return settlement;
+      },
+    );
+  }
+
+  async softDelete(settlementId: EntityId): Promise<Settlement> {
+    return this.db.transaction('rw', this.db.settlements, async () => {
+      const existing = await this.db.settlements.get(settlementId);
+      if (!existing) {
+        throw new RepositoryValidationError('Settlement not found.');
+      }
+      if (existing.deletedAt !== null) {
+        return existing;
+      }
+      const timestamp = nowUtcIso();
+      const deleted: Settlement = {
+        ...existing,
+        deletedAt: timestamp,
+        updatedAt: timestamp,
+      };
+      await this.db.settlements.put(deleted);
+      return deleted;
+    });
+  }
+
+  async restore(settlementId: EntityId): Promise<Settlement> {
+    return this.db.transaction('rw', this.db.settlements, async () => {
+      const existing = await this.db.settlements.get(settlementId);
+      if (!existing) {
+        throw new RepositoryValidationError('Settlement not found.');
+      }
+      if (existing.deletedAt === null) {
+        return existing;
+      }
+      const restored: Settlement = {
+        ...existing,
+        deletedAt: null,
+        updatedAt: nowUtcIso(),
+      };
+      await this.db.settlements.put(restored);
+      return restored;
+    });
+  }
+
+  async save(settlement: Settlement): Promise<void> {
+    await this.db.transaction(
+      'rw',
+      [this.db.trips, this.db.friends, this.db.tripFriends, this.db.settlements],
+      async () => {
+        const trip = await this.db.trips.get(settlement.tripId);
+        if (!trip) {
+          throw new RepositoryValidationError('Trip not found.');
+        }
+
+        const links = await this.db.tripFriends.where('tripId').equals(trip.id).toArray();
+        const allowedFriendIds = new Set<EntityId>(links.map((link) => link.friendId));
+        const existing = await this.db.settlements.get(settlement.id);
+        if (existing) {
+          allowedFriendIds.add(existing.fromFriendId);
+          allowedFriendIds.add(existing.toFriendId);
+        }
+
+        const validation = validateSettlementInput(
+          {
+            tripId: settlement.tripId,
+            fromFriendId: settlement.fromFriendId,
+            toFriendId: settlement.toFriendId,
+            amountMinor: settlement.amountMinor,
+            currencyCode: settlement.currencyCode,
+            settlementDate: settlement.settlementDate,
+            paymentMethod: settlement.paymentMethod,
+            reference: settlement.reference,
+            notes: settlement.notes,
+          },
+          {
+            tripCurrencyCode: trip.currencyCode,
+            allowedTripFriendIds: allowedFriendIds,
+          },
+        );
+        if (!validation.ok) {
+          throw new RepositoryValidationError(
+            firstErrorMessage(validation.errors, 'Invalid settlement details.'),
+            validation.errors,
+          );
+        }
+
+        await this.db.settlements.put({
+          ...settlement,
+          status: 'RECORDED',
+        });
       },
     );
   }

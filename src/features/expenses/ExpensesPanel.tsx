@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, Plus, Receipt, Search, Trash2, Users, WalletCards } from 'lucide-react';
+import { ChevronRight, Plus, Receipt, Scale, Search, Trash2, Users, WalletCards } from 'lucide-react';
 import type { Category, Friend, Trip } from '../../domain/entities/types';
 import { formatMinorAmount, type ExpenseInput } from '../../domain/expenses/moneyAndSplits';
 import type { ExpenseWithParticipants } from '../../data/repositories/interfaces';
@@ -17,6 +17,7 @@ export interface ExpensesPanelProps {
   readonly onOpenExpense: (expenseId: string) => void;
   readonly onGoToTrips: () => void;
   readonly onGoToTripFriends: (tripId: string) => void;
+  readonly onOpenBalances?: (tripId: string) => void;
 }
 
 export function ExpensesPanel({
@@ -31,6 +32,7 @@ export function ExpensesPanel({
   onOpenExpense,
   onGoToTrips,
   onGoToTripFriends,
+  onOpenBalances,
 }: ExpensesPanelProps): ReactNode {
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -119,16 +121,28 @@ export function ExpensesPanel({
             </select>
           </div>
 
-          {selectedTrip && activeTripFriends.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowCreateForm((prev) => !prev)}
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-brand-700 px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-800"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Add Expense
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedTrip && onOpenBalances && (
+              <button
+                type="button"
+                onClick={() => onOpenBalances(selectedTrip.id)}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                <Scale className="h-4 w-4" aria-hidden="true" />
+                View Balances
+              </button>
+            )}
+            {selectedTrip && activeTripFriends.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowCreateForm((prev) => !prev)}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-brand-700 px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-800"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add Expense
+              </button>
+            )}
+          </div>
         </div>
       </section>
 

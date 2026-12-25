@@ -260,6 +260,9 @@ export function ExpensesView({
           onGoToTripFriends={(tripId) =>
             onNavigateHash(`#/trips/${encodeURIComponent(tripId)}`)
           }
+          onOpenBalances={(tripId) =>
+            onNavigateHash(`#/balances/trip/${encodeURIComponent(tripId)}`)
+          }
         />
       )}
     </div>

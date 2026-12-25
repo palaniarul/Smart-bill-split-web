@@ -10,6 +10,10 @@ import type {
   TripFriend,
 } from '../../domain/entities/types';
 import type { ExpenseInput } from '../../domain/expenses/moneyAndSplits';
+import type {
+  DuplicateSettlementCandidate,
+  SettlementInput,
+} from '../../domain/settlements/settlementEngine';
 import type { FriendInput, TripInput } from '../../domain/validation/guards';
 
 /**
@@ -17,7 +21,8 @@ import type { FriendInput, TripInput } from '../../domain/validation/guards';
  * Enables future migration to Capacitor native SQLite without rewriting domain logic.
  * M2 implements TripRepository and FriendRepository (with TripFriend links).
  * M3 implements ExpenseRepository with atomic expense + participant transactions.
- * Settlement and Backup implementations remain scheduled for M5–M6.
+ * M5 implements SettlementRepository with idempotent creation, duplicate checks, and soft-delete/restore.
+ * Backup implementation remains scheduled for M6.
  */
 
 export class RepositoryValidationError extends Error {
@@ -91,6 +96,10 @@ export interface ExpenseRepository {
 export interface SettlementRepository {
   getById(id: EntityId): Promise<Settlement | undefined>;
   listByTrip(tripId: EntityId, includeDeleted?: boolean): Promise<readonly Settlement[]>;
+  findDuplicates(candidate: DuplicateSettlementCandidate): Promise<readonly Settlement[]>;
+  create(input: SettlementInput, idempotencyId?: EntityId): Promise<Settlement>;
+  softDelete(settlementId: EntityId): Promise<Settlement>;
+  restore(settlementId: EntityId): Promise<Settlement>;
   save(settlement: Settlement): Promise<void>;
 }
 

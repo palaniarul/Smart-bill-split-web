@@ -9,14 +9,19 @@ import {
   ShieldAlert,
   WalletCards,
 } from 'lucide-react';
+import type { Settlement } from '../domain/entities/types';
 import type {
   CategoryRepository,
   DatabaseHealthSnapshot,
   ExpenseRepository,
   FriendRepository,
+  SettlementRepository,
   TripRepository,
 } from '../data/repositories/interfaces';
+import { BalancesView } from '../features/balances/BalancesView';
 import { ExpensesView } from '../features/expenses/ExpensesView';
+import { ReportsView } from '../features/reports/ReportsView';
+import { SettlementsView } from '../features/settlements/SettlementsView';
 import { TripsAndFriendsView } from '../features/trips/TripsAndFriendsView';
 import { APP_ROUTES, resolveHashRoute, type RouteDefinition, type RouteKey } from './routes';
 
@@ -35,6 +40,8 @@ export interface AppShellProps {
   readonly friendRepository?: FriendRepository;
   readonly categoryRepository?: CategoryRepository;
   readonly expenseRepository?: ExpenseRepository;
+  readonly settlementRepository?: SettlementRepository;
+  readonly loadTripSettlements?: (tripId: string) => Promise<readonly Settlement[]>;
   readonly initialHash?: string;
 }
 
@@ -49,6 +56,8 @@ export function AppShell({
   friendRepository,
   categoryRepository,
   expenseRepository,
+  settlementRepository,
+  loadTripSettlements,
   initialHash,
 }: AppShellProps): ReactNode {
   const [hash, setHash] = useState<string>(() => initialHash ?? window.location.hash);
@@ -115,7 +124,7 @@ export function AppShell({
           </div>
           <div>
             <p className="text-sm font-semibold leading-tight text-slate-900">Smart Split Bills</p>
-            <p className="text-xs text-slate-500">M3 Expense Management</p>
+            <p className="text-xs text-slate-500">M5 Settlements &amp; Reports</p>
           </div>
         </div>
         <nav aria-label="Primary navigation" className="flex-1 space-y-1 p-3">
@@ -232,6 +241,52 @@ export function AppShell({
                   onNavigateHash={navigateHash}
                   onDataChanged={refreshHealthSnapshot}
                 />
+              ) : resolved.route.key === 'balances' &&
+                tripRepository &&
+                friendRepository &&
+                expenseRepository ? (
+                <BalancesView
+                  tripRepository={tripRepository}
+                  friendRepository={friendRepository}
+                  expenseRepository={expenseRepository}
+                  loadTripSettlements={
+                    loadTripSettlements ??
+                    (settlementRepository
+                      ? (tripId) => settlementRepository.listByTrip(tripId, true)
+                      : undefined)
+                  }
+                  subView={resolved.balancesSubView ?? { kind: 'list' }}
+                  onNavigateHash={navigateHash}
+                />
+              ) : resolved.route.key === 'settlements' &&
+                tripRepository &&
+                friendRepository &&
+                expenseRepository &&
+                settlementRepository ? (
+                <SettlementsView
+                  tripRepository={tripRepository}
+                  friendRepository={friendRepository}
+                  expenseRepository={expenseRepository}
+                  settlementRepository={settlementRepository}
+                  subView={resolved.settlementsSubView ?? { kind: 'list' }}
+                  onNavigateHash={navigateHash}
+                  onDataChanged={refreshHealthSnapshot}
+                />
+              ) : resolved.route.key === 'reports' &&
+                tripRepository &&
+                friendRepository &&
+                categoryRepository &&
+                expenseRepository &&
+                settlementRepository ? (
+                <ReportsView
+                  tripRepository={tripRepository}
+                  friendRepository={friendRepository}
+                  categoryRepository={categoryRepository}
+                  expenseRepository={expenseRepository}
+                  settlementRepository={settlementRepository}
+                  subView={resolved.reportsSubView ?? { kind: 'list' }}
+                  onNavigateHash={navigateHash}
+                />
               ) : (
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -245,8 +300,9 @@ export function AppShell({
                   </p>
                   {resolved.route.key !== 'trips' && (
                     <p className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-500">
-                      <strong>Current scope (M3):</strong> Trip, friend, and expense management are
-                      active. Balances, settlements, charts, and backups arrive in M4–M6.
+                      <strong>Current scope (M5):</strong> Trips, friends, expenses, balances,
+                      settlements, and reports are active. Versioned JSON backup and restore arrive
+                      in M6.
                     </p>
                   )}
                 </section>

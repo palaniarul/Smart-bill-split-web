@@ -74,12 +74,27 @@ export type ExpensesSubView =
   | { readonly kind: 'trip'; readonly tripId: string }
   | { readonly kind: 'expense_detail'; readonly expenseId: string };
 
+export type BalancesSubView =
+  | { readonly kind: 'list' }
+  | { readonly kind: 'trip'; readonly tripId: string };
+
+export type SettlementsSubView =
+  | { readonly kind: 'list' }
+  | { readonly kind: 'trip'; readonly tripId: string };
+
+export type ReportsSubView =
+  | { readonly kind: 'list' }
+  | { readonly kind: 'trip'; readonly tripId: string };
+
 export type ResolvedRoute =
   | {
       readonly kind: 'matched';
       readonly route: RouteDefinition;
       readonly subView?: TripsSubView;
       readonly expensesSubView?: ExpensesSubView;
+      readonly balancesSubView?: BalancesSubView;
+      readonly settlementsSubView?: SettlementsSubView;
+      readonly reportsSubView?: ReportsSubView;
     }
   | { readonly kind: 'not_found'; readonly rawHash: string };
 
@@ -87,6 +102,9 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   const normalized = rawHash.trim();
   const defaultRoute = APP_ROUTES[0];
   const expensesRoute = APP_ROUTES[1];
+  const balancesRoute = APP_ROUTES[2];
+  const settlementsRoute = APP_ROUTES[3];
+  const reportsRoute = APP_ROUTES[4];
 
   if (normalized === '' || normalized === '#' || normalized === '#/') {
     if (defaultRoute) {
@@ -135,6 +153,51 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
         kind: 'matched',
         route: expensesRoute,
         expensesSubView: { kind: 'expense_detail', expenseId },
+      };
+    }
+  }
+
+  if (normalized === '#/balances' && balancesRoute) {
+    return { kind: 'matched', route: balancesRoute, balancesSubView: { kind: 'list' } };
+  }
+
+  if (normalized.startsWith('#/balances/trip/') && balancesRoute) {
+    const tripId = decodeURIComponent(normalized.slice('#/balances/trip/'.length)).trim();
+    if (tripId.length > 0 && !tripId.includes('/')) {
+      return {
+        kind: 'matched',
+        route: balancesRoute,
+        balancesSubView: { kind: 'trip', tripId },
+      };
+    }
+  }
+
+  if (normalized === '#/settlements' && settlementsRoute) {
+    return { kind: 'matched', route: settlementsRoute, settlementsSubView: { kind: 'list' } };
+  }
+
+  if (normalized.startsWith('#/settlements/trip/') && settlementsRoute) {
+    const tripId = decodeURIComponent(normalized.slice('#/settlements/trip/'.length)).trim();
+    if (tripId.length > 0 && !tripId.includes('/')) {
+      return {
+        kind: 'matched',
+        route: settlementsRoute,
+        settlementsSubView: { kind: 'trip', tripId },
+      };
+    }
+  }
+
+  if (normalized === '#/reports' && reportsRoute) {
+    return { kind: 'matched', route: reportsRoute, reportsSubView: { kind: 'list' } };
+  }
+
+  if (normalized.startsWith('#/reports/trip/') && reportsRoute) {
+    const tripId = decodeURIComponent(normalized.slice('#/reports/trip/'.length)).trim();
+    if (tripId.length > 0 && !tripId.includes('/')) {
+      return {
+        kind: 'matched',
+        route: reportsRoute,
+        reportsSubView: { kind: 'trip', tripId },
       };
     }
   }
