@@ -1,7 +1,7 @@
 # Backup and Restore Requirements & Technical Design — Smart Split Bills
 
 **M6.1 Status:** **Formally Approved & Closed (2026-12-24)**  
-**M6.2 Status:** **Rev 4 — Final Safety Corrections (OPEN — Awaiting Final Owner Approval)**  
+**M6.2 Status:** **Rev 5 — Final Operational Safety Clarification (OPEN — Awaiting Final Owner Review)**  
 **M6.3 Status:** **NOT STARTED — BLOCKED** *(design approvals do not authorize implementation)*  
 **Historical M0 Baseline Schema (frozen, unchanged):** [docs/schemas/backup-format-v1.schema.json](schemas/backup-format-v1.schema.json)
 
@@ -12,6 +12,7 @@
 | Rev 2 | 2026-12-25 | Owner approvals `OD-05` (25 MB / 100k / 50k) & `OD-09` (Option A: pre-restore snapshot); dedicated recovery DB; 3-phase atomic transaction; revised `APP_VERSION` policy; strengthened cross-tab detection. |
 | Rev 3 | 2026-12-25 | Cross-tab Web Locks shared/exclusive coordination, 18-path repo scope, dual-source `restoreGeneration`, consistent 7-store `'r'` capture & `READY` gate, independent recovery envelope, owner-approved `APP_VERSION = "0.0.0"` dev policy. |
 | Rev 4 | 2026-12-25 | Final safety corrections: (1) **fail closed** when `navigator.locks` is unavailable (disable replacement restore & recovery replay); (2) **durable active-restore barrier** in recovery DB `meta` with atomic finalization tx, recovery replay transitions, and 6-boundary crash analysis; (3) **precise cross-tab guarantee boundary** (applies to coordinated M6.3 tabs only; automated audit/test enforcing `runCoordinatedMutation()`); (4) full consistency verification. |
+| Rev 5 | 2026-12-25 | Final operational safety clarification: (1) **old-tab restore precondition** (close all tabs/windows/PWA instances incl. older versions, explicit confirmation, best-effort active-client detection blocking start, close/reload broadcast, honest limits); (2) **recovery metadata fail-closed policy** (reject ordinary writes on recovery DB open failure or missing/unreadable/invalid `meta['restoreState']`; never fall back to `localStorage`; safe recovery/error message). |
 
 ---
 
@@ -36,9 +37,9 @@ Cloud backup/sync, automatic scheduled backups, multi-device sync, merge restora
 
 ---
 
-## Part II — M6.2 Detailed Technical Design (Rev 4) *(PROPOSED / NOT APPROVED / NOT IMPLEMENTED)*
+## Part II — M6.2 Detailed Technical Design (Rev 5) *(PROPOSED / NOT APPROVED / NOT IMPLEMENTED)*
 
-> **Notice:** `OD-05`, `OD-09`, and the `APP_VERSION = "0.0.0"` dev-version clarification are owner-approved **design decisions only**. Technical designs in Part II (including Rev 4 safety refinements) are **PROPOSED / NOT APPROVED / NOT IMPLEMENTED**. Zero application code, schema files, Web Locks, `BroadcastChannel`, snapshot logic, `APP_VERSION` wiring, or tests have been implemented.
+> **Notice:** `OD-05`, `OD-09`, and the `APP_VERSION = "0.0.0"` dev-version clarification are owner-approved **design decisions only**. Technical designs in Part II (including Rev 4 & Rev 5 safety refinements) are **PROPOSED / NOT APPROVED / NOT IMPLEMENTED**. Zero application code, schema files, Web Locks, `BroadcastChannel`, snapshot logic, `APP_VERSION` wiring, or tests have been implemented.
 
 ### 4. Legacy Schema Assessment (`docs/schemas/backup-format-v1.schema.json`)
 Frozen M0 artifact (`backup-format-v1.schema.json`) **is NOT compatible** with M6.1 / Dexie v2 (only 6 stores — missing `tripFriends`; has `SINGLE_TRIP` scope; missing `Trip.description`, `Trip.currencyExponent`, `recordCounts`, `integrity`; requires non-null `Trip.startDate` and `Friend.tripId`; length drift on `notes` 1000 vs 500 and `reference` 100 vs 80). **Policy (`OD-02`):** Keep permanently frozen; explicitly reject `schemaVersion: 1` files with no silent auto-migration.
@@ -72,18 +73,19 @@ Frozen M0 artifact (`backup-format-v1.schema.json`) **is NOT compatible** with M
 
 ---
 
-### 7. Cross-Tab Write Safety & Fail-Closed Policy (`OD-08` — Rev 4)
+### 7. Cross-Tab Write Safety & Fail-Closed Policy (`OD-08` — Rev 5)
 
-> **Honest baseline finding:** Warning banners, `BroadcastChannel`, `localStorage` tokens, and `visibilitychange`/`focus`/`pageshow` listeners are **reactive/advisory**. They do **not** independently prevent a stale tab from writing outdated state after restore. Likewise, **IndexedDB transaction serialization alone does NOT prevent stale writes** — it prevents interleaving *inside* one transaction, but once restore commits, a stale tab's queued write runs in a new transaction and can silently corrupt post-restore state.
+> **Honest baseline finding:** Warning banners, `BroadcastChannel`, `localStorage` tokens, and `visibilitychange`/`focus`/`pageshow` listeners are **reactive/advisory**. They do **not** independently prevent a stale tab from writing outdated state after restore. Likewise, **IndexedDB transaction serialization alone does NOT prevent stale writes** — it prevents interleaving *inside* one transaction, but once restore commits, a stale tab's queued write runs in a new transaction and can silently corrupt post-restore state. **This design does NOT claim unconditional cross-tab safety.**
 
 #### A. Web Locks API Coordination Design *(PROPOSED / NOT IMPLEMENTED)*
 Use a single named lock **`'ssb-ledger-mutation'`**:
 - **Ordinary application mutations:** Acquire **`mode: 'shared'`** so multiple normal operations remain concurrent (IndexedDB still serializes overlapping writes).
 - **Restore & snapshot-recovery operations:** Acquire **`mode: 'exclusive'`** spanning **Phase 1 Step 12 (snapshot capture) → durable active-restore barrier commit → Phase 2 (atomic replace) → Phase 3 (post-commit verification) → atomic finalization transaction**. *Never hold the lock while waiting on user confirmation / typing `REPLACE`.*
 - **Concurrent restore/recovery attempts:** Request `{ mode: 'exclusive', ifAvailable: true }` — a second tab attempting restore or recovery fails immediately with *"Another tab is currently restoring a backup."*
-- **Dual write guard *inside* the shared lock:** Immediately after acquiring the `'shared'` lock (and before opening any IndexedDB write transaction), read authoritative `meta['restoreState']` from `smart-split-bills-recovery-db` and check **BOTH**:
-  1. **Generation match:** `mountedRestoreGeneration === meta.restoreGeneration` — on mismatch abort with typed **`StaleTabSessionError`** (zero DB write) and prompt/force reload.
-  2. **No unfinished active restore:** `meta.activeRestoreStatus === 'IDLE'` and `meta.activeRestoreId === null` — on any non-`IDLE` status abort with typed **`RestoreRecoveryRequiredError`** (zero DB write). **Dismissing the recovery warning must NOT resume writes** while the durable barrier is active.
+- **Three-part write guard *inside* the shared lock:** Immediately after acquiring the `'shared'` lock (and before opening any production IndexedDB write transaction), open/read authoritative `meta['restoreState']` from `smart-split-bills-recovery-db` and enforce **ALL THREE** checks:
+  1. **Recovery metadata readable & valid *(Rev 5)*:** Opening `smart-split-bills-recovery-db` must succeed and `meta['restoreState']` must exist and pass strict structural validation (finite non-negative safe-integer `restoreGeneration`, allowed `activeRestoreStatus`, consistent `activeRestoreId`/`activeSnapshotId` nullability). On any failure, abort with typed **`RecoveryMetadataUnavailableError`** (zero DB write). **Never fall back to `localStorage` as authoritative state.**
+  2. **Generation match:** `mountedRestoreGeneration === meta.restoreGeneration` — on mismatch abort with typed **`StaleTabSessionError`** (zero DB write) and prompt/force reload.
+  3. **No unfinished active restore:** `meta.activeRestoreStatus === 'IDLE'` and `meta.activeRestoreId === null` — on any non-`IDLE` status abort with typed **`RestoreRecoveryRequiredError`** (zero DB write). **Dismissing the recovery warning must NOT resume writes** while the durable barrier is active.
 
 #### B. Fail-Closed Policy When `navigator.locks` Is Unavailable *(Rev 4 Correction 1)*
 Without `navigator.locks`, a race remains between reading `meta['restoreState']` and opening the production IndexedDB write transaction. Therefore:
@@ -93,13 +95,20 @@ Without `navigator.locks`, a race remains between reading `meta['restoreState']`
 - Leave the production database (`smart-split-bills-db`) **completely untouched**.
 - Ordinary application use **and read-only backup exports** may continue normally.
 
-#### C. Cross-Tab Guarantee Boundary & Repository Scope *(Rev 4 Correction 3)*
+#### C. Cross-Tab Guarantee Boundary, Old-Tab Restore Precondition & Repository Scope *(Rev 4 / Rev 5)*
 Web Locks coordination protects **only** tabs running the coordinated M6.3 protocol (`runCoordinatedMutation()`). It does **NOT** protect against:
 - Older already-open pre-M6.3 tabs loaded before deployment;
 - Direct IndexedDB writers (browser DevTools, extensions, or injected scripts);
 - Any future code path that writes to `smart-split-bills-db` outside `runCoordinatedMutation()`.
 
-Therefore, the **pre-restore close-other-tabs warning** MUST remain in the confirmation UX.
+**An uncoordinated old tab remaining open can still write to `smart-split-bills-db` and compromise restore consistency.** Therefore, unconditional cross-tab safety is **not** claimed.
+
+**Mandatory Old-Tab Restore Precondition *(Rev 5 — applies before replacement restore AND recovery replay)*:**
+1. Require the manager to close **all other** Smart Split Bills tabs, browser windows, and installed PWA instances for the same origin, **including older app versions**.
+2. Require an **explicit user confirmation** that all other instances have been closed (separate acknowledgment before proceeding, in addition to typed **`REPLACE`** for replacement restore).
+3. Perform **best-effort active-client detection** (e.g., `BroadcastChannel` presence ping/pong and, where available, Service Worker `clients.matchAll({ type: 'window', includeUncontrolled: true })`) and **block restore or recovery replay while any detectable client remains active**.
+4. Broadcast a **close/reload request** on `BroadcastChannel('smart-split-bills-restore')` before starting restore or recovery replay as an additional safeguard.
+5. **Honest limit disclosure:** Clearly state in the UI and docs that client detection is **best-effort** and **cannot prove** that every older, uncoordinated, suspended, or uncontrolled client has closed.
 
 Verified against `src/data/repositories/dexieRepositories.ts` and `src/data/database/schema.ts`, all **18 existing mutation paths** MUST be routed through `runCoordinatedMutation()` in M6.3:
 - `DexieTripRepository` (2): `create`, `update`
@@ -113,7 +122,7 @@ Verified against `src/data/repositories/dexieRepositories.ts` and `src/data/data
 - M6.3 MUST include an **automated test and/or static audit** verifying every repository mutation path uses `runCoordinatedMutation()`.
 - **Any future mutation path** added after M6.3 MUST join this `runCoordinatedMutation()` contract.
 
-#### D. Authoritative Restore State (`meta['restoreState']`)
+#### D. Authoritative Restore State (`meta['restoreState']`) & Recovery Metadata Fail-Closed Policy *(Rev 5)*
 - `localStorage` alone is **insufficient** because it can be cleared or unavailable independently of IndexedDB.
 - Store the **authoritative state** inside `smart-split-bills-recovery-db` store **`meta`** under key **`'restoreState'`**, keeping production Dexie **`v2`** untouched:
   ```json
@@ -128,13 +137,24 @@ Verified against `src/data/repositories/dexieRepositories.ts` and `src/data/data
   }
   ```
 - **Allowed `activeRestoreStatus` values (exact set):** `'IDLE' | 'PHASE2_PENDING' | 'RESTORE_FAILED' | 'RECOVERY_IN_PROGRESS' | 'RECOVERY_FAILED'`.
-- Mirror `restoreGeneration` to `localStorage` **only** as a fast synchronous cache after the atomic finalization transaction commits. If `localStorage` is cleared or disagrees, `meta['restoreState']` always wins.
+- **Bootstrap:** On initial creation of `smart-split-bills-recovery-db` (schema v1 `on('populate')` / initial setup transaction), seed `meta['restoreState']` with the valid initial `'IDLE'` record before any mutation runs.
+- **Fail-closed policy for every coordinated ordinary mutation *(Rev 5)*:**
+  - If `smart-split-bills-recovery-db` **cannot be opened**, **REJECT** the mutation (`RecoveryMetadataUnavailableError`, zero production DB write).
+  - If `meta['restoreState']` is **missing, unreadable, or invalid** (unexpected schema, non-safe-integer/negative `restoreGeneration`, unknown `activeRestoreStatus`, or inconsistent barrier field nullability), **REJECT** the mutation (`RecoveryMetadataUnavailableError`, zero production DB write).
+  - **NEVER fall back to `localStorage`** as authoritative state. `localStorage` remains **strictly a non-authoritative cache** (fast UI hint updated only after atomic finalization commits).
+  - **Do NOT allow ordinary ledger writes** until authoritative `meta['restoreState']` is readable and valid.
+  - **Safe user-facing recovery/error message:**
+    > *"Changes are temporarily paused because Smart Split Bills could not verify recovery protection data. Your existing ledger has not been modified. Please refresh the app or export a backup before retrying."*
+  - *(Note: Read-only viewing and read-only backup export remain permitted so the manager can still inspect or save their ledger externally.)*
 
 #### E. Race Condition Mitigation Summary
-| Race Condition | How Addressed (Rev 4) |
+| Race Condition | How Addressed (Rev 5) |
 |---|---|
 | Stale tab writes right after restore | Exclusive→shared Web Lock ordering + authoritative `restoreGeneration` check inside lock → `StaleTabSessionError` before IndexedDB tx |
 | Write attempted while restore/recovery is unfinished | Durable `meta['restoreState']` barrier (`activeRestoreStatus !== 'IDLE'`) checked inside lock → `RestoreRecoveryRequiredError` before IndexedDB tx (dismissing UI warning never resumes writes) |
+| Recovery DB fails to open or `meta['restoreState']` missing/unreadable/invalid | **Fail closed** — reject ordinary ledger write (`RecoveryMetadataUnavailableError`); never fall back to `localStorage`; safe recovery/error message shown |
+| Detectable other open tab/window/PWA before restore or recovery | Best-effort active-client detection blocks start + close/reload broadcast + explicit user confirmation to close all instances incl. older versions |
+| Undetected older/uncoordinated open tab | **Honest residual risk** — cannot be proven closed or blocked by Web Locks; may still write and compromise restore consistency |
 | Tab misses `BroadcastChannel` | Caught on next `visibilitychange`/`focus`/`pageshow` **and** before next write inside `runCoordinatedMutation()` |
 | Tab wakes from suspension / `bfcache` | `pageshow` (`persisted`) & `visibilitychange` compare generation token + barrier state immediately; writes rejected if stale/blocked |
 | Concurrent restore/recovery attempts | Exclusive lock with `ifAvailable: true` rejects second attempt immediately |
@@ -240,8 +260,8 @@ Completely independent of `backupSchemaVersion` (`2`), Dexie schema version (`2`
 8. Validate financial invariants (`ASSUMP-001`–`004`, `calculateTripBalances` zero-sum).
 9. Validate declared `recordCounts` vs. actual array lengths and independent `OD-05` caps (`≤ 100k` total, `≤ 50k` per store).
 10. Verify canonical SHA-256 checksum (`OD-01`) and build immutable in-memory `ValidatedRestorePlan`.
-11. Show impact summary + close-other-tabs warning + **"Export Current Data First"** shortcut; require explicit typed **`REPLACE`** confirmation (`OD-06`). *(Lock NOT held here.)*
-12. Acquire exclusive Web Lock `'ssb-ledger-mutation'` (`ifAvailable: true`), capture consistent 7-store snapshot (`'r'` tx), durably commit `CREATING`, read-back validate count + SHA-256, durably commit `READY`, then atomically commit `[snapshots, meta]` (`READY → RESTORE_IN_PROGRESS` + `activeRestoreStatus = 'PHASE2_PENDING'`).
+11. Show impact summary + **"Export Current Data First"** shortcut + **old-tab restore precondition** (require closing all other tabs, windows, and installed PWA instances for the same origin, including older app versions; disclose best-effort detection limit; broadcast close/reload request; block if any detectable client remains active; require **explicit confirmation** that all other instances are closed) + require explicit typed **`REPLACE`** confirmation (`OD-06`). *(Lock NOT held here.)*
+12. Re-run best-effort active-client check (block if any client detected), then acquire exclusive Web Lock `'ssb-ledger-mutation'` (`ifAvailable: true`), capture consistent 7-store snapshot (`'r'` tx), durably commit `CREATING`, read-back validate count + SHA-256, durably commit `READY`, then atomically commit `[snapshots, meta]` (`READY → RESTORE_IN_PROGRESS` + `activeRestoreStatus = 'PHASE2_PENDING'`).
 
 #### Phase 2 — Single Atomic Transaction (`smart-split-bills-db`)
 One Dexie `readwrite` transaction covering all 7 stores `[trips, friends, tripFriends, categories, expenses, expenseParticipants, settlements]`:
@@ -263,7 +283,7 @@ One Dexie `readwrite` transaction covering all 7 stores `[trips, friends, tripFr
 **If Phase 2 or Phase 3 fails (NO post-commit auto-rollback!):**
 - Preserve snapshot; commit atomic `[snapshots, meta]` setting `RESTORE_FAILED` on both (keeping `activeRestoreId` & `activeSnapshotId` populated — barrier stays **closed**).
 - Display critical non-dismissible recovery alert (ordinary coordinated writes blocked with `RestoreRecoveryRequiredError`).
-- Offer **"Restore Pre-Restore Snapshot"** (requires `navigator.locks` + exclusive lock): validate retained snapshot (Phase 1), atomically set `RECOVERY_IN_PROGRESS` on `[snapshots, meta]`, replay through **the exact same 7-store single atomic Dexie transaction (Phase 2)**, run **independent Phase 3 verification**, then either atomically finalize (`POST_COMMIT_VERIFIED`, `restoreGeneration += 1`, barrier → `'IDLE'`) or transition both to `RECOVERY_FAILED` (barrier stays **closed**, snapshot preserved).
+- Offer **"Restore Pre-Restore Snapshot"** (requires `navigator.locks`, **the same old-tab precondition** — explicit confirmation that all other tabs/windows/PWA instances incl. older versions are closed, close/reload broadcast, best-effort active-client check blocking while any detectable client remains active — and exclusive Web Lock): validate retained snapshot (Phase 1), atomically set `RECOVERY_IN_PROGRESS` on `[snapshots, meta]`, replay through **the exact same 7-store single atomic Dexie transaction (Phase 2)**, run **independent Phase 3 verification**, then either atomically finalize (`POST_COMMIT_VERIFIED`, `restoreGeneration += 1`, barrier → `'IDLE'`) or transition both to `RECOVERY_FAILED` (barrier stays **closed**, snapshot preserved).
 
 #### 6 Exact Crash-Boundary Analysis *(Rev 4 Correction 2)*
 | # | Crash Boundary | Production DB (`smart-split-bills-db`) | `meta['restoreState']` & Snapshot | Coordinated Ordinary Writes | Startup Recovery Behavior |
@@ -280,11 +300,11 @@ One Dexie `readwrite` transaction covering all 7 stores `[trips, friends, tripFr
 |---|---|
 | Single-tx atomicity & rollback **before commit** (both production Phase 2 and recovery DB `[snapshots, meta]` txs) | Web Locks shared/exclusive coordination (**coordinated M6.3 tabs only**) |
 | Primary-key & unique compound index enforcement | Fail-closed disabling of restore/recovery when `navigator.locks` is unavailable |
-| Overlapping `rw` transaction serialization | Dual write guard inside lock: `restoreGeneration` match + durable `activeRestoreStatus === 'IDLE'` barrier |
-| Consistent point-in-time single `'r'` tx snapshot | `BroadcastChannel` + `visibilitychange`/`focus`/`pageshow` detection |
+| Overlapping `rw` transaction serialization | Triple write guard inside lock: recovery DB/metadata valid (`RecoveryMetadataUnavailableError`), `restoreGeneration` match (`StaleTabSessionError`), + durable `activeRestoreStatus === 'IDLE'` barrier (`RestoreRecoveryRequiredError`) |
+| Consistent point-in-time single `'r'` tx snapshot | Best-effort active-client detection, close/reload broadcast, & explicit all-instances-closed confirmation + `visibilitychange`/`focus`/`pageshow` detection |
 | Durability once commit resolves (subject to OS/device) | SHA-256 corruption check, separate recovery DB snapshot (`OD-09`), & Phase 3 verification |
 
 ---
 
 ### 11. Proposed UX Flow (`#/backup`) & Future Test Coverage
-UX states remain unchanged from Rev 2 **plus** two explicit states: (a) **Environment Unsupported** (when `navigator.locks` is absent — replacement restore & recovery replay disabled with plain-language explanation; export & ordinary use remain enabled), and (b) **Non-Dismissible Recovery Banner** (when `meta.activeRestoreStatus !== 'IDLE'`). Future M6.3+ tests must cover all Rev 2/3 cases **plus**: fail-closed disabling without `navigator.locks`, `RestoreRecoveryRequiredError` when barrier is active (even if `localStorage` is cleared or warning dismissed), atomic barrier commit before Phase 2, atomic finalization tx rollback/commit, all 6 crash boundaries, recovery replay (`RESTORE_FAILED → RECOVERY_IN_PROGRESS → POST_COMMIT_VERIFIED` and `→ RECOVERY_FAILED`), `runCoordinatedMutation()` stale-tab rejection across all 18 write paths, and an **automated test/static audit** verifying every repository mutation path uses `runCoordinatedMutation()`.
+UX states remain unchanged from Rev 2–4 **plus** Rev 5 additions: (a) **Environment Unsupported** (no `navigator.locks` — replacement restore & recovery replay disabled; export & ordinary use enabled), (b) **Non-Dismissible Recovery Banner** (`meta.activeRestoreStatus !== 'IDLE'`), (c) **Active Other-Client Block + Explicit All-Instances-Closed Confirmation** (before both replacement restore and recovery replay, clearly disclosing best-effort detection limit), and (d) **Recovery Metadata Unavailable Banner** (ordinary ledger writes paused with the safe recovery message above; no `localStorage` fallback; read-only viewing & export allowed). Future M6.3+ tests must cover all Rev 2–4 cases **plus**: rejecting ordinary mutations when recovery DB fails to open or when `meta['restoreState']` is missing/unreadable/invalid (verifying zero DB write and no `localStorage` fallback), blocking restore/recovery when a detectable client responds, close/reload broadcast emission, and explicit all-instances-closed confirmation gating.

@@ -1,6 +1,6 @@
 # Decisions and Assumptions Register — Smart Split Bills (Web-First)
 
-**Status:** M0–M5 Formally Closed | M6.1 Formally Approved & Closed | **M6.2 Rev 4 — OPEN, Awaiting Final Owner Review (M6.3 NOT STARTED — BLOCKED)**
+**Status:** M0–M5 Formally Closed | M6.1 Formally Approved & Closed | **M6.2 Rev 5 — OPEN, Awaiting Final Owner Review (M6.3 NOT STARTED — BLOCKED)**
 
 ---
 
@@ -72,7 +72,7 @@ Formally approved by the Product Owner on **2026-12-24** during M0 formal sign-o
 
 ## 5. M6.2 Decision Register (`OD-01`–`OD-09`) — Design Only *(M6.3 NOT STARTED)*
 
-> Design approvals authorize documentation updates only — **NOT implementation**. Implementation remains blocked until final owner approval of M6.2 Rev 4.
+> Design approvals authorize documentation updates only — **NOT implementation**. Implementation remains blocked until final owner approval of M6.2 Rev 5.
 
 | ID | Decision / Question | Status | Approved / Retained Design Policy | Future M6.3 Implementation Details |
 |---|---|---|---|---|
@@ -83,8 +83,8 @@ Formally approved by the Product Owner on **2026-12-24** during M0 formal sign-o
 | **M6.2-OD-05** | Backup size & record-count limits | **OWNER APPROVED (Option A)** | **25 MB** max file size; **100,000** max total records; **50,000** max records per individual store (independent checks). | Exact byte/count formatting in UI errors. |
 | **M6.2-OD-06** | Destructive confirmation phrase | **Retained Policy** | Require user to type **`REPLACE`** exactly before destructive restoration. | Accessible dialog styling. |
 | **M6.2-OD-07** | Post-restore application refresh | **Retained Policy** | **Full page reload** (`window.location.reload()`) after Phase 3 verification succeeds. | Reload trigger UX. |
-| **M6.2-OD-08** | Cross-tab write safety | **Rev 4 Proposed Policy** | **Fail closed without `navigator.locks`** (disable replacement restore & recovery replay; no best-effort fallback). Web Locks (`'ssb-ledger-mutation'`: **shared** for ordinary writes, **exclusive** for restore/recovery) protect **only coordinated M6.3 tabs** (older uncoordinated tabs/direct DB writers excluded). Pre-restore close-other-tabs warning + best-effort `BroadcastChannel` + visibility/focus checks. | Wrap all 18 mutation paths in `runCoordinatedMutation()` + add automated audit/test enforcing the contract in M6.3. |
-| **M6.2-OD-09** | Pre-restore recovery snapshot | **OWNER APPROVED (Option A)** | Separate recovery DB (`smart-split-bills-recovery-db`) capturing consistent 7-store `'r'` snapshot (`recoverySchemaVersion: 1`), read-back verified before `READY`, **durable active-restore barrier** (`meta['restoreState']`) committed before Phase 2, and atomic finalization tx (generation bump + barrier clear + `POST_COMMIT_VERIFIED`) after Phase 3. | Cleanup grace period & recovery banner UX in M6.3. |
+| **M6.2-OD-08** | Cross-tab write safety | **Rev 5 Proposed Policy** | **Fail closed without `navigator.locks`** (disable replacement restore & recovery replay; no best-effort fallback). Web Locks (`'ssb-ledger-mutation'`: **shared** for ordinary writes, **exclusive** for restore/recovery) protect **only coordinated M6.3 tabs** — **no unconditional cross-tab safety claimed**. Before restore or recovery replay: require closing all other tabs/windows/PWA instances (incl. older versions), explicit confirmation, close/reload broadcast, and best-effort active-client detection blocking start while any detectable client remains active (disclose detection cannot prove closure). | Wrap all 18 mutation paths in `runCoordinatedMutation()` + automated audit/test enforcing the contract in M6.3. |
+| **M6.2-OD-09** | Pre-restore recovery snapshot & recovery metadata | **OWNER APPROVED (Option A) + Rev 4/5 Proposed Safety Rules** | Separate recovery DB (`smart-split-bills-recovery-db`, `recoverySchemaVersion: 1`) capturing consistent 7-store `'r'` snapshot, read-back verified before `READY`, **durable active-restore barrier** (`meta['restoreState']`) committed before Phase 2, atomic finalization tx after Phase 3, and **recovery metadata fail-closed policy** (reject ordinary mutations if recovery DB fails to open or `meta['restoreState']` is missing/unreadable/invalid; never fall back to `localStorage`; safe recovery/error message). | Cleanup grace period & recovery/error banner UX in M6.3. |
 
 *Note: All four versions remain independent — `APP_VERSION` (`"0.0.0"`), `backupSchemaVersion` (`2`), `recoverySchemaVersion` (`1`), and production Dexie schema version (`2`).*
 

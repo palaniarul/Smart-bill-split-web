@@ -1,6 +1,6 @@
 # Development Roadmap — Smart Split Bills (Web-First)
 
-**Status:** M0–M5 Closed | M6.1 Closed | **M6.2 Rev 4 — OPEN, Awaiting Final Owner Review** | **M6.3 Not Started (Blocked)**  
+**Status:** M0–M5 Closed | M6.1 Closed | **M6.2 Rev 5 — OPEN, Awaiting Final Owner Review** | **M6.3 Not Started (Blocked)**  
 Every milestone ends with a Markdown report under `docs/reports/` and requires owner review before starting the next milestone.
 
 ---
@@ -85,7 +85,7 @@ Every milestone ends with a Markdown report under `docs/reports/` and requires o
 ## M6 — Backup and Recovery
 - **Objective:** Protect local data and bridge Web ↔ Android via offline, versioned JSON backup and full-replacement atomic restore.
 - **M6.1 — Backup and Restore Requirements & Design:** **Formally Approved & Closed (2026-12-24).** Complete application backup across all 7 Dexie v2 stores (preserving IDs, timestamps, archived friends, soft-deleted records, shares, and currency settings), versioned JSON with independent backup schema version, full replacement restore only, strict validation & integrity metadata, offline-only atomic restore, and no cloud/sync/merge/selective restore in M6 MVP. See [docs/BACKUP_RESTORE.md](BACKUP_RESTORE.md) and [docs/reports/M6_1_BACKUP_AND_RESTORE_REQUIREMENTS_REPORT.md](reports/M6_1_BACKUP_AND_RESTORE_REQUIREMENTS_REPORT.md).
-- **M6.2 — Detailed Technical Design *(Rev 4 — 2026-12-25 — OPEN, Awaiting Final Owner Review)*:** Incorporates owner-approved `OD-05`, `OD-09`, and `APP_VERSION = "0.0.0"`; adds fail-closed policy without Web Locks, durable active-restore barrier with atomic finalization & 6-boundary crash analysis, and precise coordinated-tab guarantee boundary (18 write paths + automated M6.3 enforcement). See [docs/BACKUP_RESTORE.md](BACKUP_RESTORE.md) and [docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md](reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md). **No implementation until final M6.2 approval.**
+- **M6.2 — Detailed Technical Design *(Rev 5 — 2026-12-25 — OPEN, Awaiting Final Owner Review)*:** Preserves all Rev 4 decisions (`OD-05`, `OD-09`, `APP_VERSION = "0.0.0"`, fail-closed Web Locks, durable active-restore barrier, atomic finalization, 6-boundary crash analysis, 18-path coordination scope + automated M6.3 audit) and adds final operational safety clarifications: old-tab restore precondition (explicit all-instances-closed confirmation, best-effort client detection blocking start, close/reload broadcast, honest limits) and recovery metadata fail-closed policy (reject ordinary writes if recovery DB fails to open or `meta['restoreState']` is missing/unreadable/invalid; never fall back to `localStorage`). See [docs/BACKUP_RESTORE.md](BACKUP_RESTORE.md) and [docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md](reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md). **No implementation until final M6.2 approval.**
 - **M6.3 — Implementation *(Not Started — Blocked on Final M6.2 Approval)*.**
 - **Acceptance Criteria (M6 overall):**
   - Export → wipe → import round-trip succeeds with exact fidelity across all 7 Dexie v2 stores.

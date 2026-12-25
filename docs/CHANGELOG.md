@@ -100,3 +100,9 @@ All notable changes and milestone transitions are documented here. Format follow
 - Clarified **precise cross-tab guarantee boundary** (applies to coordinated M6.3 tabs only; automated audit/test enforcing `runCoordinatedMutation()` across all 18 existing + future mutation paths).
 - Preserved owner-approved `OD-05`, `OD-09`, `APP_VERSION = "0.0.0"`, and Dexie `v2`.
 - Documentation-only: zero code, schema, migrations, dependencies, or tests modified. **M6.2 remains OPEN; M6.3 NOT STARTED — BLOCKED.**
+
+### Final Operational Safety Clarification — M6.2 Rev 5 — 2026-12-25
+- Added **old-tab restore precondition** before both replacement restore and recovery replay: require closing all other tabs/windows/installed PWA instances for the same origin (including older app versions), explicit confirmation that all other instances are closed, close/reload broadcast, and best-effort active-client detection blocking start while any detectable client remains active (explicitly disclosing that detection is best-effort and no unconditional cross-tab safety is claimed).
+- Added **recovery metadata fail-closed policy** for every coordinated ordinary mutation: reject mutation (`RecoveryMetadataUnavailableError`) if `smart-split-bills-recovery-db` fails to open or `meta['restoreState']` is missing, unreadable, or invalid; never fall back to `localStorage` as authoritative state (`localStorage` remains cache-only); added safe user-facing recovery/error message.
+- Preserved all Rev 4 decisions, `OD-05`, `OD-09`, `APP_VERSION = "0.0.0"`, seven-store payload, Dexie `v2`, M3–M5 financial rules, fail-closed Web Locks policy, durable active-restore barrier, and atomic finalization.
+- Documentation-only: zero code, schema, migrations, dependencies, tests, builds, or Git operations. **M6.2 remains OPEN; M6.3 NOT STARTED — BLOCKED.**
