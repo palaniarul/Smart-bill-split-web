@@ -1,4 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type LazyExoticComponent,
+  type ReactNode,
+} from 'react';
 import {
   ArrowLeftRight,
   BarChart3,
@@ -20,31 +30,63 @@ import type {
   SettlementRepository,
   TripRepository,
 } from '../data/repositories/interfaces';
-import type { BackupUiService } from '../features/backup/BackupView';
+import type {
+  BackupOperationState,
+  BackupViewProps,
+  BackupUiService,
+} from '../features/backup/BackupView';
 import {
   RecoveryStatusBanner,
   type RecoveryBannerStatus,
 } from '../features/backup/RecoveryStatusBanner';
+import type { BalancesViewProps } from '../features/balances/BalancesView';
+import type { ExpensesViewProps } from '../features/expenses/ExpensesView';
+import type { ReportsViewProps } from '../features/reports/ReportsView';
+import type { SettlementsViewProps } from '../features/settlements/SettlementsView';
 import { TripsAndFriendsView } from '../features/trips/TripsAndFriendsView';
+import { RouteErrorBoundary } from './RouteErrorBoundary';
 import { APP_ROUTES, resolveHashRoute, type RouteDefinition, type RouteKey } from './routes';
+import { evaluateSwUpdateSafety } from './swUpdateSafety';
 
-const LazyBackupView = lazy(() =>
-  import('../features/backup/BackupView').then((mod) => ({ default: mod.BackupView })),
-);
-const LazyBalancesView = lazy(() =>
-  import('../features/balances/BalancesView').then((mod) => ({ default: mod.BalancesView })),
-);
-const LazyExpensesView = lazy(() =>
-  import('../features/expenses/ExpensesView').then((mod) => ({ default: mod.ExpensesView })),
-);
-const LazyReportsView = lazy(() =>
-  import('../features/reports/ReportsView').then((mod) => ({ default: mod.ReportsView })),
-);
-const LazySettlementsView = lazy(() =>
-  import('../features/settlements/SettlementsView').then((mod) => ({
-    default: mod.SettlementsView,
-  })),
-);
+export interface LazyRouteLoaders {
+  readonly backup: () => Promise<{ default: ComponentType<BackupViewProps> }>;
+  readonly balances: () => Promise<{ default: ComponentType<BalancesViewProps> }>;
+  readonly expenses: () => Promise<{ default: ComponentType<ExpensesViewProps> }>;
+  readonly reports: () => Promise<{ default: ComponentType<ReportsViewProps> }>;
+  readonly settlements: () => Promise<{ default: ComponentType<SettlementsViewProps> }>;
+}
+
+const DEFAULT_LAZY_LOADERS: LazyRouteLoaders = {
+  backup: () => import('../features/backup/BackupView').then((mod) => ({ default: mod.BackupView })),
+  balances: () =>
+    import('../features/balances/BalancesView').then((mod) => ({ default: mod.BalancesView })),
+  expenses: () =>
+    import('../features/expenses/ExpensesView').then((mod) => ({ default: mod.ExpensesView })),
+  reports: () =>
+    import('../features/reports/ReportsView').then((mod) => ({ default: mod.ReportsView })),
+  settlements: () =>
+    import('../features/settlements/SettlementsView').then((mod) => ({
+      default: mod.SettlementsView,
+    })),
+};
+
+interface LazyRouteComponents {
+  backup: LazyExoticComponent<ComponentType<BackupViewProps>>;
+  balances: LazyExoticComponent<ComponentType<BalancesViewProps>>;
+  expenses: LazyExoticComponent<ComponentType<ExpensesViewProps>>;
+  reports: LazyExoticComponent<ComponentType<ReportsViewProps>>;
+  settlements: LazyExoticComponent<ComponentType<SettlementsViewProps>>;
+}
+
+function buildLazyComponents(loaders: LazyRouteLoaders): LazyRouteComponents {
+  return {
+    backup: lazy(loaders.backup),
+    balances: lazy(loaders.balances),
+    expenses: lazy(loaders.expenses),
+    reports: lazy(loaders.reports),
+    settlements: lazy(loaders.settlements),
+  };
+}
 
 const ROUTE_ICONS: Readonly<Record<RouteKey, ReactNode>> = {
   trips: <WalletCards className="h-5 w-5" aria-hidden="true" />,
@@ -67,6 +109,8 @@ export interface AppShellProps {
   readonly initialHash?: string;
   readonly swUpdateAvailable?: boolean;
   readonly onApplySwUpdate?: () => void;
+  readonly onSwReloadSafetyChange?: (canReload: boolean) => void;
+  readonly lazyLoaders?: Partial<LazyRouteLoaders>;
 }
 
 type DbStatus =
@@ -86,10 +130,88 @@ export function AppShell({
   initialHash,
   swUpdateAvailable = false,
   onApplySwUpdate,
+  onSwReloadSafetyChange,
+  lazyLoaders,
 }: AppShellProps): ReactNode {
   const [hash, setHash] = useState<string>(() => initialHash ?? window.location.hash);
   const [dbStatus, setDbStatus] = useState<DbStatus>({ state: 'loading' });
   const [recoveryStatus, setRecoveryStatus] = useState<RecoveryBannerStatus>({ kind: 'ok' });
+  const [operationState, setOperationState] = useState<BackupOperationState>({
+    restoreInProgress: false,
+    replayInProgress: false,
+  });
+  const operationStateRef = useRef<BackupOperationState>(operationState);
+  const recoveryStatusRef = useRef<RecoveryBannerStatus>(recoveryStatus);
+  recoveryStatusRef.current = recoveryStatus;
+
+  const mergedLoadersRef = useRef<LazyRouteLoaders>({
+    ...DEFAULT_LAZY_LOADERS,
+    ...lazyLoaders,
+  });
+  mergedLoadersRef.current = {
+    ...DEFAULT_LAZY_LOADERS,
+    ...lazyLoaders,
+  };
+  const lazyComponentsRef = useRef<LazyRouteComponents | null>(null);
+  if (lazyComponentsRef.current === null) {
+    lazyComponentsRef.current = buildLazyComponents(mergedLoadersRef.current);
+  }
+  const [, setLazyRetryVersion] = useState(0);
+
+  const retryLazyRoute = useCallback((route: keyof LazyRouteLoaders): void => {
+    const components = lazyComponentsRef.current;
+    if (!components) return;
+    const loaders = mergedLoadersRef.current;
+    if (route === 'backup') {
+      components.backup = lazy(loaders.backup);
+    } else if (route === 'balances') {
+      components.balances = lazy(loaders.balances);
+    } else if (route === 'expenses') {
+      components.expenses = lazy(loaders.expenses);
+    } else if (route === 'reports') {
+      components.reports = lazy(loaders.reports);
+    } else {
+      components.settlements = lazy(loaders.settlements);
+    }
+    setLazyRetryVersion((v) => v + 1);
+  }, []);
+
+  const swUpdateSafety = evaluateSwUpdateSafety({
+    restoreInProgress: operationState.restoreInProgress,
+    replayInProgress: operationState.replayInProgress,
+    recoveryStatusKind: recoveryStatus.kind,
+  });
+
+  useEffect(() => {
+    onSwReloadSafetyChange?.(swUpdateSafety.canReload);
+  }, [onSwReloadSafetyChange, swUpdateSafety.canReload]);
+
+  const handleOperationStateChange = useCallback(
+    (next: BackupOperationState): void => {
+      operationStateRef.current = next;
+      setOperationState(next);
+      const liveSafety = evaluateSwUpdateSafety({
+        restoreInProgress: next.restoreInProgress,
+        replayInProgress: next.replayInProgress,
+        recoveryStatusKind: recoveryStatusRef.current.kind,
+      });
+      onSwReloadSafetyChange?.(liveSafety.canReload);
+    },
+    [onSwReloadSafetyChange],
+  );
+
+  const handleApplySwUpdate = useCallback((): void => {
+    if (!onApplySwUpdate) return;
+    const liveSafety = evaluateSwUpdateSafety({
+      restoreInProgress: operationStateRef.current.restoreInProgress,
+      replayInProgress: operationStateRef.current.replayInProgress,
+      recoveryStatusKind: recoveryStatusRef.current.kind,
+    });
+    if (!liveSafety.canReload) {
+      return;
+    }
+    onApplySwUpdate();
+  }, [onApplySwUpdate]);
 
   useEffect(() => {
     const onHashChange = (): void => setHash(window.location.hash);
@@ -134,15 +256,25 @@ export function AppShell({
     void backupService
       .getRecoveryStatus()
       .then((status) => {
+        recoveryStatusRef.current = status;
         setRecoveryStatus(status);
+        const liveSafety = evaluateSwUpdateSafety({
+          restoreInProgress: operationStateRef.current.restoreInProgress,
+          replayInProgress: operationStateRef.current.replayInProgress,
+          recoveryStatusKind: status.kind,
+        });
+        onSwReloadSafetyChange?.(liveSafety.canReload);
       })
       .catch(() => {
-        setRecoveryStatus({
+        const fallback: RecoveryBannerStatus = {
           kind: 'metadata_unavailable',
           message: RECOVERY_METADATA_PAUSED_MESSAGE,
-        });
+        };
+        recoveryStatusRef.current = fallback;
+        setRecoveryStatus(fallback);
+        onSwReloadSafetyChange?.(false);
       });
-  }, [backupService]);
+  }, [backupService, onSwReloadSafetyChange]);
 
   useEffect(() => {
     if (!backupService) return;
@@ -173,6 +305,22 @@ export function AppShell({
   };
 
   const activeKey: RouteKey | null = resolved.kind === 'matched' ? resolved.route.key : null;
+  const LazyComponents = lazyComponentsRef.current;
+  const safeReloadHandler = (): void => {
+    const liveSafety = evaluateSwUpdateSafety({
+      restoreInProgress: operationStateRef.current.restoreInProgress,
+      replayInProgress: operationStateRef.current.replayInProgress,
+      recoveryStatusKind: recoveryStatusRef.current.kind,
+    });
+    if (!liveSafety.canReload) {
+      return;
+    }
+    if (backupService) {
+      backupService.reloadApp();
+    } else {
+      window.location.reload();
+    }
+  };
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 md:flex-row">
@@ -259,7 +407,7 @@ export function AppShell({
             }}
           />
 
-          {/* Optional service worker update prompt (user-triggered to prevent silent tab skew) */}
+          {/* Optional service worker update prompt (user-triggered and gated by M-01 safety state) */}
           {swUpdateAvailable && onApplySwUpdate && (
             <div
               role="status"
@@ -267,15 +415,28 @@ export function AppShell({
             >
               <div className="flex items-start gap-2.5">
                 <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" aria-hidden="true" />
-                <p>
-                  <strong>Update ready:</strong> A newer version of Smart Split Bills is available.
-                  Reload when you finish editing to keep all open tabs on the same version.
-                </p>
+                <div>
+                  <p>
+                    <strong>Update ready:</strong> A newer version of Smart Split Bills is
+                    available. Reload when you finish editing to keep all open tabs on the same
+                    version.
+                  </p>
+                  {!swUpdateSafety.canReload && swUpdateSafety.message && (
+                    <p
+                      id="sw-update-blocked-reason"
+                      className="mt-1 font-medium text-amber-900"
+                    >
+                      {swUpdateSafety.message}
+                    </p>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
-                onClick={onApplySwUpdate}
-                className="min-h-[48px] shrink-0 rounded-xl bg-brand-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-800"
+                disabled={!swUpdateSafety.canReload}
+                aria-describedby={!swUpdateSafety.canReload ? 'sw-update-blocked-reason' : undefined}
+                onClick={handleApplySwUpdate}
+                className="min-h-[48px] shrink-0 rounded-xl bg-brand-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Reload to Update
               </button>
@@ -328,110 +489,156 @@ export function AppShell({
                 friendRepository &&
                 categoryRepository &&
                 expenseRepository ? (
-                <Suspense
-                  fallback={
-                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-                      Loading view…
-                    </div>
-                  }
+                <RouteErrorBoundary
+                  routeKey="expenses"
+                  routeLabel={resolved.route.label}
+                  onRetry={() => retryLazyRoute('expenses')}
+                  onReload={safeReloadHandler}
+                  reloadDisabled={!swUpdateSafety.canReload}
+                  reloadBlockedMessage={swUpdateSafety.message}
                 >
-                  <LazyExpensesView
-                    tripRepository={tripRepository}
-                    friendRepository={friendRepository}
-                    categoryRepository={categoryRepository}
-                    expenseRepository={expenseRepository}
-                    subView={resolved.expensesSubView ?? { kind: 'list' }}
-                    onNavigateHash={navigateHash}
-                    onDataChanged={refreshHealthSnapshot}
-                  />
-                </Suspense>
+                  <Suspense
+                    fallback={
+                      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                        Loading view…
+                      </div>
+                    }
+                  >
+                    <LazyComponents.expenses
+                      tripRepository={tripRepository}
+                      friendRepository={friendRepository}
+                      categoryRepository={categoryRepository}
+                      expenseRepository={expenseRepository}
+                      subView={resolved.expensesSubView ?? { kind: 'list' }}
+                      onNavigateHash={navigateHash}
+                      onDataChanged={refreshHealthSnapshot}
+                    />
+                  </Suspense>
+                </RouteErrorBoundary>
               ) : resolved.route.key === 'balances' &&
                 tripRepository &&
                 friendRepository &&
                 expenseRepository ? (
-                <Suspense
-                  fallback={
-                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-                      Loading view…
-                    </div>
-                  }
+                <RouteErrorBoundary
+                  routeKey="balances"
+                  routeLabel={resolved.route.label}
+                  onRetry={() => retryLazyRoute('balances')}
+                  onReload={safeReloadHandler}
+                  reloadDisabled={!swUpdateSafety.canReload}
+                  reloadBlockedMessage={swUpdateSafety.message}
                 >
-                  <LazyBalancesView
-                    tripRepository={tripRepository}
-                    friendRepository={friendRepository}
-                    expenseRepository={expenseRepository}
-                    loadTripSettlements={
-                      loadTripSettlements ??
-                      (settlementRepository
-                        ? (tripId) => settlementRepository.listByTrip(tripId, true)
-                        : undefined)
+                  <Suspense
+                    fallback={
+                      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                        Loading view…
+                      </div>
                     }
-                    subView={resolved.balancesSubView ?? { kind: 'list' }}
-                    onNavigateHash={navigateHash}
-                  />
-                </Suspense>
+                  >
+                    <LazyComponents.balances
+                      tripRepository={tripRepository}
+                      friendRepository={friendRepository}
+                      expenseRepository={expenseRepository}
+                      loadTripSettlements={
+                        loadTripSettlements ??
+                        (settlementRepository
+                          ? (tripId) => settlementRepository.listByTrip(tripId, true)
+                          : undefined)
+                      }
+                      subView={resolved.balancesSubView ?? { kind: 'list' }}
+                      onNavigateHash={navigateHash}
+                    />
+                  </Suspense>
+                </RouteErrorBoundary>
               ) : resolved.route.key === 'settlements' &&
                 tripRepository &&
                 friendRepository &&
                 expenseRepository &&
                 settlementRepository ? (
-                <Suspense
-                  fallback={
-                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-                      Loading view…
-                    </div>
-                  }
+                <RouteErrorBoundary
+                  routeKey="settlements"
+                  routeLabel={resolved.route.label}
+                  onRetry={() => retryLazyRoute('settlements')}
+                  onReload={safeReloadHandler}
+                  reloadDisabled={!swUpdateSafety.canReload}
+                  reloadBlockedMessage={swUpdateSafety.message}
                 >
-                  <LazySettlementsView
-                    tripRepository={tripRepository}
-                    friendRepository={friendRepository}
-                    expenseRepository={expenseRepository}
-                    settlementRepository={settlementRepository}
-                    subView={resolved.settlementsSubView ?? { kind: 'list' }}
-                    onNavigateHash={navigateHash}
-                    onDataChanged={refreshHealthSnapshot}
-                  />
-                </Suspense>
+                  <Suspense
+                    fallback={
+                      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                        Loading view…
+                      </div>
+                    }
+                  >
+                    <LazyComponents.settlements
+                      tripRepository={tripRepository}
+                      friendRepository={friendRepository}
+                      expenseRepository={expenseRepository}
+                      settlementRepository={settlementRepository}
+                      subView={resolved.settlementsSubView ?? { kind: 'list' }}
+                      onNavigateHash={navigateHash}
+                      onDataChanged={refreshHealthSnapshot}
+                    />
+                  </Suspense>
+                </RouteErrorBoundary>
               ) : resolved.route.key === 'reports' &&
                 tripRepository &&
                 friendRepository &&
                 categoryRepository &&
                 expenseRepository &&
                 settlementRepository ? (
-                <Suspense
-                  fallback={
-                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-                      Loading view…
-                    </div>
-                  }
+                <RouteErrorBoundary
+                  routeKey="reports"
+                  routeLabel={resolved.route.label}
+                  onRetry={() => retryLazyRoute('reports')}
+                  onReload={safeReloadHandler}
+                  reloadDisabled={!swUpdateSafety.canReload}
+                  reloadBlockedMessage={swUpdateSafety.message}
                 >
-                  <LazyReportsView
-                    tripRepository={tripRepository}
-                    friendRepository={friendRepository}
-                    categoryRepository={categoryRepository}
-                    expenseRepository={expenseRepository}
-                    settlementRepository={settlementRepository}
-                    subView={resolved.reportsSubView ?? { kind: 'list' }}
-                    onNavigateHash={navigateHash}
-                  />
-                </Suspense>
+                  <Suspense
+                    fallback={
+                      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                        Loading view…
+                      </div>
+                    }
+                  >
+                    <LazyComponents.reports
+                      tripRepository={tripRepository}
+                      friendRepository={friendRepository}
+                      categoryRepository={categoryRepository}
+                      expenseRepository={expenseRepository}
+                      settlementRepository={settlementRepository}
+                      subView={resolved.reportsSubView ?? { kind: 'list' }}
+                      onNavigateHash={navigateHash}
+                    />
+                  </Suspense>
+                </RouteErrorBoundary>
               ) : resolved.route.key === 'backup' && backupService ? (
-                <Suspense
-                  fallback={
-                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-                      Loading view…
-                    </div>
-                  }
+                <RouteErrorBoundary
+                  routeKey="backup"
+                  routeLabel={resolved.route.label}
+                  onRetry={() => retryLazyRoute('backup')}
+                  onReload={safeReloadHandler}
+                  reloadDisabled={!swUpdateSafety.canReload}
+                  reloadBlockedMessage={swUpdateSafety.message}
                 >
-                  <LazyBackupView
-                    service={backupService}
-                    recoveryStatus={recoveryStatus}
-                    onRecoveryStatusChange={() => {
-                      refreshRecoveryStatus();
-                      refreshHealthSnapshot();
-                    }}
-                  />
-                </Suspense>
+                  <Suspense
+                    fallback={
+                      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                        Loading view…
+                      </div>
+                    }
+                  >
+                    <LazyComponents.backup
+                      service={backupService}
+                      recoveryStatus={recoveryStatus}
+                      onRecoveryStatusChange={() => {
+                        refreshRecoveryStatus();
+                        refreshHealthSnapshot();
+                      }}
+                      onOperationStateChange={handleOperationStateChange}
+                    />
+                  </Suspense>
+                </RouteErrorBoundary>
               ) : (
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">

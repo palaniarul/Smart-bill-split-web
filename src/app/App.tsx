@@ -97,7 +97,7 @@ const defaultBackupService: BackupUiService = {
   },
 };
 
-function useServiceWorkerUpdate(): {
+function useServiceWorkerUpdate(isReloadSafeRef: { readonly current: boolean }): {
   readonly updateAvailable: boolean;
   readonly applyUpdate: () => void;
 } {
@@ -135,8 +135,10 @@ function useServiceWorkerUpdate(): {
     };
 
     const onControllerChange = (): void => {
-      if (reloadTriggeredRef.current) {
+      if (reloadTriggeredRef.current && isReloadSafeRef.current) {
         window.location.reload();
+      } else if (reloadTriggeredRef.current && !isReloadSafeRef.current) {
+        reloadTriggeredRef.current = false;
       }
     };
 
@@ -178,10 +180,10 @@ function useServiceWorkerUpdate(): {
   }, []);
 
   const applyUpdate = useCallback((): void => {
-    if (!waitingWorker) return;
+    if (!waitingWorker || !isReloadSafeRef.current) return;
     reloadTriggeredRef.current = true;
     waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-  }, [waitingWorker]);
+  }, [waitingWorker, isReloadSafeRef]);
 
   return {
     updateAvailable: waitingWorker !== null,
@@ -190,7 +192,11 @@ function useServiceWorkerUpdate(): {
 }
 
 export function App(): ReactNode {
-  const swUpdate = useServiceWorkerUpdate();
+  const isReloadSafeRef = useRef(true);
+  const handleSwReloadSafetyChange = useCallback((canReload: boolean): void => {
+    isReloadSafeRef.current = canReload;
+  }, []);
+  const swUpdate = useServiceWorkerUpdate(isReloadSafeRef);
 
   return (
     <ErrorBoundary>
@@ -205,6 +211,7 @@ export function App(): ReactNode {
         backupService={defaultBackupService}
         swUpdateAvailable={swUpdate.updateAvailable}
         onApplySwUpdate={swUpdate.applyUpdate}
+        onSwReloadSafetyChange={handleSwReloadSafetyChange}
       />
     </ErrorBoundary>
   );

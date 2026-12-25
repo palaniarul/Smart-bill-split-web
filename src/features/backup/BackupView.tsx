@@ -55,10 +55,16 @@ export interface BackupUiService {
   readonly reloadApp: () => void;
 }
 
+export interface BackupOperationState {
+  readonly restoreInProgress: boolean;
+  readonly replayInProgress: boolean;
+}
+
 export interface BackupViewProps {
   readonly service: BackupUiService;
   readonly recoveryStatus: RecoveryBannerStatus;
   readonly onRecoveryStatusChange: () => void;
+  readonly onOperationStateChange?: (state: BackupOperationState) => void;
 }
 
 function triggerJsonDownload(jsonText: string, filename: string): void {
@@ -83,6 +89,7 @@ export function BackupView({
   service,
   recoveryStatus,
   onRecoveryStatusChange,
+  onOperationStateChange,
 }: BackupViewProps): ReactNode {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const webLocksSupported = service.isWebLocksSupported();
@@ -233,6 +240,7 @@ export function BackupView({
 
   const handleExecuteRestore = async (): Promise<void> => {
     if (!restorePlan) return;
+    onOperationStateChange?.({ restoreInProgress: true, replayInProgress: false });
     setRestoreBusy(true);
     setRestoreError(null);
     setRestoreSuccess(null);
@@ -249,10 +257,12 @@ export function BackupView({
       onRecoveryStatusChange();
     } finally {
       setRestoreBusy(false);
+      onOperationStateChange?.({ restoreInProgress: false, replayInProgress: false });
     }
   };
 
   const handleReplayRecovery = async (): Promise<void> => {
+    onOperationStateChange?.({ restoreInProgress: false, replayInProgress: true });
     setReplayBusy(true);
     setReplayError(null);
     try {
@@ -267,6 +277,7 @@ export function BackupView({
       onRecoveryStatusChange();
     } finally {
       setReplayBusy(false);
+      onOperationStateChange?.({ restoreInProgress: false, replayInProgress: false });
     }
   };
 
