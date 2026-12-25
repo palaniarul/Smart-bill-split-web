@@ -50,7 +50,7 @@ All M6.3.1 code is strictly read-only with respect to IndexedDB/Dexie and introd
   - `BACKUP_INTEGRITY_ALGORITHM`: `'SHA-256'`
   - `BACKUP_CANONICALIZATION_ID`: `'sorted-keys-utf8-no-ws-v1'`
   - Independent limits: `MAX_BACKUP_FILE_BYTES = 25 * 1024 * 1024` (25 MB), `MAX_BACKUP_STORE_RECORDS = 50_000`, `MAX_BACKUP_TOTAL_RECORDS = 100_000`
-  - All 7 Dexie v2 stores: `trips`, `friends`, `tripFriends`, `expenses`, `expenseParticipants`, `settlements`, `settings`
+  - All 7 Dexie v2 stores (exact match with `V2_STORES` in `src/data/database/schema.ts`): `trips`, `friends`, `tripFriends`, `categories`, `expenses`, `expenseParticipants`, `settlements` (no `settings` store exists or is included)
 - **Canonicalization (`canonicalJson.ts`):**
   - Pure TypeScript, zero dependencies.
   - Sorts object keys strictly by UTF-16 code-unit order, preserves array order verbatim, strips insignificant whitespace, normalizes `-0` to `0`.
@@ -84,8 +84,8 @@ All M6.3.1 code is strictly read-only with respect to IndexedDB/Dexie and introd
 3. `bun run test` (`vitest run`): **EXIT CODE 1** — **13 passed test files (87 passed tests), 2 pre-existing failed suites (0 tests ran)** due to missing `@testing-library/react` (see Section 6).
 4. `bun run build` (`vite build`): **PASS** (exit code 0, built in 666ms).
 
-### New M6.3.1 Test Suites (all 21 tests PASSED)
-- **`tests/unit/canonicalJson.test.ts` — 8 passed (15ms):**
+### New M6.3.1 Test Suites (23 tests PASSED after owner-review regression additions)
+- **`tests/unit/canonicalJson.test.ts` — 8 passed (16ms):**
   - sorts object keys strictly by UTF-16 code-unit order and strips whitespace
   - preserves array order verbatim during canonicalization
   - excludes only top-level integrity field when hashing backup envelopes
@@ -94,7 +94,7 @@ All M6.3.1 code is strictly read-only with respect to IndexedDB/Dexie and introd
   - matches known FIPS 180-4 SHA-256 test vectors
   - produces identical checksum regardless of key order or top-level integrity content
   - throws `ChecksumUnavailableError` when `crypto.subtle` is unavailable
-- **`tests/unit/backupV2Validator.test.ts` — 9 passed (57ms):**
+- **`tests/unit/backupV2Validator.test.ts` — 10 passed (41ms):**
   - accepts a complete valid Backup v2 envelope including archived & soft-deleted records
   - explicitly rejects legacy v1 backups and unsupported versions
   - rejects unknown fields at top-level, integrity, recordCounts, data, and record levels
@@ -104,11 +104,13 @@ All M6.3.1 code is strictly read-only with respect to IndexedDB/Dexie and introd
   - rejects 1-paisa discrepancies in both EQUAL and CUSTOM splits and wrong remainder recipient
   - rejects invalid settlements, unsafe integers, and record count mismatches
   - enforces independent 25 MB file size, 50k per-store, and 100k total record limits
-- **`tests/integration/backupExportImport.test.ts` — 4 passed (120ms):**
-  - exports all 7 stores deterministically, preserves archived/soft-deleted data, and prepares a valid immutable import plan
+  - enforces exact 7 approved stores including `categories` and rejects missing `categories` or unexpected `settings`
+- **`tests/integration/backupExportImport.test.ts` — 5 passed (127ms):**
+  - exports all 7 stores deterministically (cross-checked against `V2_STORES`), preserves archived/soft-deleted data and custom categories, and prepares a valid immutable import plan
+  - rejects tampered category records and unexpected `settings` store on import preparation
   - rejects tampered backup payloads via SHA-256 mismatch
   - checks `file.size` BEFORE calling `file.text()` and rejects files over 25 MB
-  - performs zero production database writes during both export and import preparation
+  - performs zero production database writes during both export and import preparation (including `categories`)
 
 ### Existing Regression Test Suites Run During `bun run test`
 - **PASSED (10 files, 66 tests):**

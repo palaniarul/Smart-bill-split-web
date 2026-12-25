@@ -4,6 +4,7 @@ import {
   BACKUP_FORMAT_ID,
   BACKUP_INTEGRITY_ALGORITHM,
   BACKUP_SCHEMA_VERSION,
+  BACKUP_STORE_NAMES,
   MAX_BACKUP_FILE_BYTES,
   MAX_BACKUP_STORE_RECORDS,
   MAX_BACKUP_TOTAL_RECORDS,
@@ -521,5 +522,103 @@ describe('M6.3.1 backupV2Validator', () => {
       issues: expect.arrayContaining([expect.objectContaining({ code: 'TOTAL_LIMIT_EXCEEDED' })]),
     });
     expect(MAX_BACKUP_TOTAL_RECORDS).toBe(100_000);
+  });
+
+  it('enforces exact 7 approved stores including categories and rejects missing categories or unexpected settings', () => {
+    const expectedStores = [
+      'categories',
+      'expenseParticipants',
+      'expenses',
+      'friends',
+      'settlements',
+      'tripFriends',
+      'trips',
+    ];
+    expect([...BACKUP_STORE_NAMES].sort()).toEqual(expectedStores);
+    expect(BACKUP_STORE_NAMES).not.toContain('settings');
+
+    const base = withDelExpenseParticipant(buildValidEnvelope());
+    expect(Object.keys(base.data).sort()).toEqual(expectedStores);
+    expect(Object.keys(base.recordCounts).sort()).toEqual(expectedStores);
+
+    // 1. Missing `categories` store in data and recordCounts
+    const { categories: _droppedCatData, ...dataWithoutCategories } = base.data;
+    const { categories: _droppedCatCount, ...countsWithoutCategories } = base.recordCounts;
+    const missingCategories = {
+      ...base,
+      recordCounts: countsWithoutCategories,
+      data: dataWithoutCategories,
+    };
+    const missingCatRes = validateBackupV2Object(missingCategories);
+    expect(missingCatRes.ok).toBe(false);
+    if (!missingCatRes.ok) {
+      expect(missingCatRes.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'SCHEMA_VIOLATION', path: '$.recordCounts.categories' }),
+          expect.objectContaining({ code: 'SCHEMA_VIOLATION', path: '$.data.categories' }),
+        ]),
+      );
+    }
+
+    // 2. Unexpected `settings` store added alongside the 7 approved stores
+    const withUnexpectedSettings = {
+      ...base,
+      recordCounts: { ...base.recordCounts, settings: 0 },
+      data: { ...base.data, settings: [] },
+    };
+    const extraSettingsRes = validateBackupV2Object(withUnexpectedSettings);
+    expect(extraSettingsRes.ok).toBe(false);
+    if (!extraSettingsRes.ok) {
+      expect(extraSettingsRes.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'UNKNOWN_FIELD', path: '$.recordCounts.settings' }),
+          expect.objectContaining({ code: 'UNKNOWN_FIELD', path: '$.data.settings' }),
+        ]),
+      );
+    }
+
+    // 3. `settings` replacing `categories` (still 7 keys, wrong store)
+    const replacedWithSettings = {
+      ...base,
+      recordCounts: { ...countsWithoutCategories, settings: 0 },
+      data: { ...dataWithoutCategories, settings: [] },
+    };
+    const replacedRes = validateBackupV2Object(replacedWithSettings);
+    expect(replacedRes.ok).toBe(false);
+    if (!replacedRes.ok) {
+      expect(replacedRes.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'UNKNOWN_FIELD', path: '$.data.settings' }),
+          expect.objectContaining({ code: 'SCHEMA_VIOLATION', path: '$.data.categories' }),
+        ]),
+      );
+    }
+
+    // 4. Invalid category record rejected
+    const badCategory = {
+      ...base,
+      data: {
+        ...base.data,
+        categories: [
+          {
+            ...base.data.categories[0]!,
+            iconKey: '',
+            sortOrder: -1,
+            unexpected: true,
+          },
+        ],
+      },
+    };
+    const badCatRes = validateBackupV2Object(badCategory);
+    expect(badCatRes.ok).toBe(false);
+    if (!badCatRes.ok) {
+      expect(badCatRes.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'UNKNOWN_FIELD', path: '$.data.categories[0].unexpected' }),
+          expect.objectContaining({ code: 'SCHEMA_VIOLATION', path: '$.data.categories[0].iconKey' }),
+          expect.objectContaining({ code: 'SCHEMA_VIOLATION', path: '$.data.categories[0].sortOrder' }),
+        ]),
+      );
+    }
   });
 });
