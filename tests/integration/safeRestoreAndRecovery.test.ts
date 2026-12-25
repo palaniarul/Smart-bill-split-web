@@ -1,0 +1,639 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { exportBackupV2, serializeBackupV2ForDownload } from '../../src/data/backup/backupExporter';
+import { prepareBackupImportFromText } from '../../src/data/backup/backupImporter';
+import {
+  computeRecoverySnapshotChecksum,
+  executeFullReplacementRestore,
+  RecoverySnapshotVerificationError,
+  replayRecoverySnapshot,
+  RESTORE_CONFIRMATION_PHRASE,
+  RestoreExecutionError,
+  RestorePreconditionError,
+} from '../../src/data/backup/restoreService';
+import {
+  createLedgerCoordinator,
+  getRestoreGenerationCacheKey,
+} from '../../src/data/coordination/ledgerCoordinator';
+import {
+  createRecoveryDatabase,
+  type RecoveryDatabase,
+} from '../../src/data/database/recoverySchema';
+import {
+  createDatabase,
+  ensureSeedCategories,
+  type SmartSplitBillsDB,
+} from '../../src/data/database/schema';
+import { DexieTripRepository } from '../../src/data/repositories/dexieRepositories';
+import {
+  RECOVERY_LATEST_SNAPSHOT_KEY,
+  RECOVERY_META_KEY,
+  RestoreLockBusyError,
+  RestoreRecoveryRequiredError,
+  StaleTabSessionError,
+  WebLocksUnavailableError,
+} from '../../src/domain/backup/recoveryTypes';
+import { DEFAULT_CATEGORIES } from '../../src/domain/entities/types';
+import {
+  createInMemoryLockManager,
+  installInMemoryWebLocks,
+  removeWebLocks,
+  type InMemoryLockManager,
+} from '../helpers/inMemoryWebLocks';
+
+let seq = 0;
+const prodDbs: SmartSplitBillsDB[] = [];
+const recDbs: RecoveryDatabase[] = [];
+let lockManager: InMemoryLockManager;
+
+function setupEnv() {
+  seq += 1;
+  const prodDb = createDatabase(`ssb_m633_prod_${Date.now()}_${seq}`);
+  const recoveryDb = createRecoveryDatabase(`ssb_m633_rec_${Date.now()}_${seq}`);
+  prodDbs.push(prodDb);
+  recDbs.push(recoveryDb);
+  const coordinator = createLedgerCoordinator({ recoveryDb });
+  const trips = new DexieTripRepository(prodDb, coordinator);
+  return { prodDb, recoveryDb, coordinator, trips };
+}
+
+async function seedSourceLedger(
+  db: SmartSplitBillsDB,
+  coordinator: ReturnType<typeof createLedgerCoordinator>,
+): Promise<void> {
+  await ensureSeedCategories(db, coordinator);
+  const ts = '2026-12-25T03:00:00.000Z';
+
+  await db.transaction(
+    'rw',
+    [db.categories, db.trips, db.friends, db.tripFriends, db.expenses, db.expenseParticipants, db.settlements],
+    async () => {
+      await db.categories.add({
+        id: 'cat_custom_ferry',
+        name: 'Ferry',
+        iconKey: 'ship',
+        sortOrder: 99,
+        isDefault: false,
+      });
+      await db.trips.bulkAdd([
+        {
+          id: 'trip_goa',
+          name: 'Goa',
+          description: 'Beach',
+          currencyCode: 'INR',
+          currencyExponent: 2,
+          startDate: '2026-12-01',
+          endDate: '2026-12-05',
+          createdAt: ts,
+          updatedAt: ts,
+          archivedAt: null,
+        },
+        {
+          id: 'trip_old',
+          name: 'Archived Tokyo',
+          description: null,
+          currencyCode: 'JPY',
+          currencyExponent: 0,
+          startDate: null,
+          endDate: null,
+          createdAt: ts,
+          updatedAt: ts,
+          archivedAt: '2026-11-01T00:00:00.000Z',
+        },
+      ]);
+      await db.friends.bulkAdd([
+        { id: 'f_a', displayName: 'Alice', paymentHandle: 'alice@upi', createdAt: ts, updatedAt: ts, archivedAt: null },
+        { id: 'f_b', tripId: 'trip_goa', displayName: 'Bob', paymentHandle: null, createdAt: ts, updatedAt: ts, archivedAt: '2026-12-10T00:00:00.000Z' },
+        { id: 'f_c', displayName: 'Charlie', paymentHandle: null, createdAt: ts, updatedAt: ts, archivedAt: null },
+      ]);
+      await db.tripFriends.bulkAdd([
+        { id: 'tf_1', tripId: 'trip_goa', friendId: 'f_a', createdAt: ts, updatedAt: ts, archivedAt: null },
+        { id: 'tf_2', tripId: 'trip_goa', friendId: 'f_b', createdAt: ts, updatedAt: ts, archivedAt: null },
+        { id: 'tf_3', tripId: 'trip_goa', friendId: 'f_c', createdAt: ts, updatedAt: ts, archivedAt: null },
+      ]);
+      await db.expenses.bulkAdd([
+        {
+          id: 'exp_1',
+          tripId: 'trip_goa',
+          description: 'Ferry tickets',
+          totalAmountMinor: 100, // EQUAL 34, 33, 33
+          currencyCode: 'INR',
+          payerFriendId: 'f_a',
+          expenseDate: '2026-12-02',
+          splitMethod: 'EQUAL',
+          categoryId: 'cat_custom_ferry',
+          notes: 'Round trip',
+          createdAt: ts,
+          updatedAt: ts,
+          deletedAt: null,
+        },
+        {
+          id: 'exp_del',
+          tripId: 'trip_goa',
+          description: 'Deleted snack',
+          totalAmountMinor: 50,
+          currencyCode: 'INR',
+          payerFriendId: 'f_c',
+          expenseDate: '2026-12-03',
+          splitMethod: 'EQUAL',
+          categoryId: DEFAULT_CATEGORIES[0]!.id,
+          notes: null,
+          createdAt: ts,
+          updatedAt: ts,
+          deletedAt: '2026-12-04T00:00:00.000Z',
+        },
+      ]);
+      await db.expenseParticipants.bulkAdd([
+        { id: 'ep_1', expenseId: 'exp_1', friendId: 'f_a', shareAmountMinor: 34 },
+        { id: 'ep_2', expenseId: 'exp_1', friendId: 'f_b', shareAmountMinor: 33 },
+        { id: 'ep_3', expenseId: 'exp_1', friendId: 'f_c', shareAmountMinor: 33 },
+        { id: 'ep_4', expenseId: 'exp_del', friendId: 'f_c', shareAmountMinor: 50 },
+      ]);
+      await db.settlements.bulkAdd([
+        {
+          id: 'set_1',
+          tripId: 'trip_goa',
+          fromFriendId: 'f_c',
+          toFriendId: 'f_a',
+          amountMinor: 33,
+          currencyCode: 'INR',
+          settlementDate: '2026-12-04',
+          paymentMethod: 'UPI',
+          reference: 'REF123',
+          notes: null,
+          status: 'RECORDED',
+          createdAt: ts,
+          updatedAt: ts,
+          deletedAt: null,
+        },
+        {
+          id: 'set_del',
+          tripId: 'trip_goa',
+          fromFriendId: 'f_b',
+          toFriendId: 'f_a',
+          amountMinor: 10,
+          currencyCode: 'INR',
+          settlementDate: '2026-12-04',
+          paymentMethod: null,
+          reference: null,
+          notes: null,
+          status: 'RECORDED',
+          createdAt: ts,
+          updatedAt: ts,
+          deletedAt: '2026-12-05T00:00:00.000Z',
+        },
+      ]);
+    },
+  );
+}
+
+async function buildPlanFromDb(db: SmartSplitBillsDB) {
+  const envelope = await exportBackupV2(db, { exportedAt: '2026-12-25T03:30:00.000Z' });
+  const text = serializeBackupV2ForDownload(envelope);
+  const prepared = await prepareBackupImportFromText(text);
+  if (!prepared.ok) {
+    throw new Error(`Expected valid backup plan: ${JSON.stringify(prepared.issues)}`);
+  }
+  return { envelope, text, plan: prepared.plan };
+}
+
+async function deleteDb(name: string): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const req = indexedDB.deleteDatabase(name);
+    req.onsuccess = () => resolve();
+    req.onerror = () => resolve();
+    req.onblocked = () => resolve();
+  });
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  lockManager = createInMemoryLockManager();
+  installInMemoryWebLocks(lockManager);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+  while (prodDbs.length > 0) {
+    const db = prodDbs.pop()!;
+    const name = db.name;
+    db.close();
+    await deleteDb(name);
+  }
+  while (recDbs.length > 0) {
+    const db = recDbs.pop()!;
+    const name = db.name;
+    db.close();
+    await deleteDb(name);
+  }
+});
+
+describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
+  it('performs full 7-store export -> modify -> restore round-trip, finalizes atomically, increments generation, and rejects stale tab writes', async () => {
+    const { prodDb, recoveryDb, coordinator, trips } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    await coordinator.initializeMountedGeneration();
+
+    const { envelope, plan } = await buildPlanFromDb(prodDb);
+
+    // Mutate production ledger after backup so restore demonstrably replaces everything.
+    const extraTrip = await trips.create({
+      name: 'Post-backup Trip',
+      description: null,
+      currencyCode: 'USD',
+      currencyExponent: 2,
+      startDate: '2026-12-20',
+      endDate: '2026-12-21',
+    });
+    expect(extraTrip.name).toBe('Post-backup Trip');
+    expect(await prodDb.trips.count()).toBe(3);
+
+    const onAfterFinalize = vi.fn();
+    const result = await executeFullReplacementRestore(prodDb, coordinator, plan, {
+      confirmationText: RESTORE_CONFIRMATION_PHRASE,
+      closeOtherTabsConfirmed: true,
+      onAfterFinalize,
+    });
+
+    expect(result.restoreGeneration).toBe(1);
+    expect(result.isRecoveryReplay).toBe(false);
+    expect(onAfterFinalize).toHaveBeenCalledTimes(1);
+
+    // All 7 stores restored with exact fidelity (including archived, soft-deleted, custom category, legacy Friend.tripId).
+    const afterRestore = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    expect(afterRestore.integrity.sha256).toBe(envelope.integrity.sha256);
+    expect(afterRestore.recordCounts).toEqual(envelope.recordCounts);
+    expect(afterRestore.data.friends.find((f) => f.id === 'f_b')?.tripId).toBe('trip_goa');
+    expect(afterRestore.data.categories.some((c) => c.id === 'cat_custom_ferry')).toBe(true);
+
+    // Recovery DB finalized atomically: barrier cleared, generation incremented, snapshot COMPLETED.
+    const metaRec = await recoveryDb.meta.get(RECOVERY_META_KEY);
+    const snapRec = await recoveryDb.snapshots.get(RECOVERY_LATEST_SNAPSHOT_KEY);
+    expect(metaRec?.value.restoreGeneration).toBe(1);
+    expect(metaRec?.value.activeRestore).toBe(false);
+    expect(metaRec?.value.activeRestoreId).toBeNull();
+    expect(metaRec?.value.activeSnapshotId).toBeNull();
+    expect(metaRec?.value.lastRestoreId).toBe(result.restoreId);
+    expect(snapRec?.value.status).toBe('COMPLETED');
+    expect(snapRec?.value.snapshotId).toBe(result.snapshotId);
+    expect(snapRec?.value.recordCounts.trips).toBe(3); // Pre-restore snapshot captured the 3 trips!
+
+    // localStorage cache mirror updated strictly after finalization.
+    expect(localStorage.getItem(getRestoreGenerationCacheKey(recoveryDb.name))).toBe('1');
+
+    // Old coordinator (mounted at generation 0) is rejected as stale on subsequent writes.
+    await expect(
+      trips.create({
+        name: 'Stale Write',
+        description: null,
+        currencyCode: 'INR',
+        currencyExponent: 2,
+        startDate: null,
+        endDate: null,
+      }),
+    ).rejects.toBeInstanceOf(StaleTabSessionError);
+    expect(await prodDb.trips.count()).toBe(2);
+  });
+
+  it('enforces user confirmation preconditions, Web Locks availability, and exclusive lock contention before touching DB', async () => {
+    const { prodDb, coordinator, trips } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    const { plan } = await buildPlanFromDb(prodDb);
+    await coordinator.initializeMountedGeneration();
+
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: false,
+      }),
+    ).rejects.toBeInstanceOf(RestorePreconditionError);
+
+    for (const badPhrase of ['', 'replace', 'DELETE', 'REPLACE ']) {
+      await expect(
+        executeFullReplacementRestore(prodDb, coordinator, plan, {
+          confirmationText: badPhrase,
+          closeOtherTabsConfirmed: true,
+        }),
+      ).rejects.toBeInstanceOf(RestorePreconditionError);
+    }
+
+    // Absent Web Locks fails closed.
+    const restoreLocks = removeWebLocks();
+    try {
+      await expect(
+        executeFullReplacementRestore(prodDb, coordinator, plan, {
+          confirmationText: 'REPLACE',
+          closeOtherTabsConfirmed: true,
+        }),
+      ).rejects.toBeInstanceOf(WebLocksUnavailableError);
+
+      await expect(
+        replayRecoverySnapshot(prodDb, coordinator, { closeOtherTabsConfirmed: true }),
+      ).rejects.toBeInstanceOf(WebLocksUnavailableError);
+    } finally {
+      restoreLocks();
+    }
+
+    // Multi-tab contention: shared lock held blocks exclusive restore immediately.
+    let releaseShared!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseShared = r;
+    });
+    const hold = coordinator.runCoordinatedMutation('other-tab-write', async () => {
+      await gate;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: true,
+      }),
+    ).rejects.toBeInstanceOf(RestoreLockBusyError);
+
+    releaseShared();
+    await hold;
+    expect(lockManager.callLog.some((e) => e.mode === 'exclusive' && e.ifAvailable === true && !e.granted)).toBe(true);
+    expect(await trips.listAll()).toHaveLength(2);
+  });
+
+  it('aborts cleanly before barrier or Phase 2 on snapshot checksum mismatch, count mismatch, or quota failure', async () => {
+    const { prodDb, recoveryDb, coordinator } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    const { plan } = await buildPlanFromDb(prodDb);
+    await coordinator.initializeMountedGeneration();
+
+    // 1. QuotaExceededError on snapshot persist
+    const putSpy = vi
+      .spyOn(recoveryDb.snapshots, 'put')
+      .mockRejectedValueOnce(new DOMException('Quota exceeded', 'QuotaExceededError'));
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: true,
+      }),
+    ).rejects.toMatchObject({
+      name: 'RestoreExecutionError',
+      phase: 'PHASE_1_SNAPSHOT',
+      barrierRetained: false,
+    });
+    putSpy.mockRestore();
+
+    // 2. Read-back checksum mismatch (call 1 = coordinator pre-flight read, call 2 = Phase 1B read-back)
+    const origGet = recoveryDb.snapshots.get.bind(recoveryDb.snapshots);
+    let checksumGetCalls = 0;
+    const checksumSpy = vi
+      .spyOn(recoveryDb.snapshots, 'get')
+      .mockImplementation((async (key: Parameters<typeof origGet>[0]) => {
+        checksumGetCalls += 1;
+        const rec = await origGet(key);
+        if (!rec || checksumGetCalls !== 2) return rec;
+        return {
+          ...rec,
+          value: {
+            ...rec.value,
+            integrity: { ...rec.value.integrity, sha256: '0'.repeat(64) },
+          },
+        };
+      }) as typeof origGet);
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: true,
+      }),
+    ).rejects.toBeInstanceOf(RecoverySnapshotVerificationError);
+    expect(checksumGetCalls).toBeGreaterThanOrEqual(2);
+    checksumSpy.mockRestore();
+
+    // 3. Read-back count mismatch (call 1 = coordinator pre-flight read, call 2 = Phase 1B read-back)
+    let countGetCalls = 0;
+    const countSpy = vi
+      .spyOn(recoveryDb.snapshots, 'get')
+      .mockImplementation((async (key: Parameters<typeof origGet>[0]) => {
+        countGetCalls += 1;
+        const rec = await origGet(key);
+        if (!rec || countGetCalls !== 2) return rec;
+        return {
+          ...rec,
+          value: {
+            ...rec.value,
+            recordCounts: { ...rec.value.recordCounts, trips: 999 },
+          },
+        };
+      }) as typeof origGet);
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: true,
+      }),
+    ).rejects.toBeInstanceOf(RecoverySnapshotVerificationError);
+    expect(countGetCalls).toBeGreaterThanOrEqual(2);
+    countSpy.mockRestore();
+
+    // Barrier remains inactive and production DB is untouched.
+    const meta = await recoveryDb.meta.get(RECOVERY_META_KEY);
+    expect(meta?.value.activeRestore).toBe(false);
+    expect(meta?.value.restoreGeneration).toBe(0);
+    expect(await prodDb.trips.count()).toBe(2);
+  });
+
+  it('rolls back Phase 2 transaction atomically, retains barrier + FAILED snapshot, blocks writes, and succeeds via recovery replay', async () => {
+    const { prodDb, recoveryDb, coordinator, trips } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    await coordinator.initializeMountedGeneration();
+
+    const { plan } = await buildPlanFromDb(prodDb);
+    const preRestoreTrip = await trips.create({
+      name: 'Keep Me Safe',
+      description: null,
+      currencyCode: 'EUR',
+      currencyExponent: 2,
+      startDate: '2026-12-22',
+      endDate: '2026-12-24',
+    });
+    expect(await prodDb.trips.count()).toBe(3);
+
+    // Inject failure mid-Phase 2 after clears and earlier bulkAdds.
+    const origBulkAdd = prodDb.settlements.bulkAdd.bind(prodDb.settlements);
+    const bulkSpy = vi
+      .spyOn(prodDb.settlements, 'bulkAdd')
+      .mockRejectedValueOnce(new Error('Simulated IndexedDB write failure'));
+
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: true,
+      }),
+    ).rejects.toMatchObject({
+      name: 'RestoreExecutionError',
+      phase: 'PHASE_2_REPLACE',
+      barrierRetained: true,
+    });
+    bulkSpy.mockImplementation(origBulkAdd);
+
+    // Production transaction rolled back atomically: all 3 trips still exist!
+    expect(await prodDb.trips.count()).toBe(3);
+    expect((await prodDb.trips.get(preRestoreTrip.id))?.name).toBe('Keep Me Safe');
+
+    // Barrier stays active and snapshot is preserved with status FAILED.
+    const metaAfterFail = await recoveryDb.meta.get(RECOVERY_META_KEY);
+    const snapAfterFail = await recoveryDb.snapshots.get(RECOVERY_LATEST_SNAPSHOT_KEY);
+    expect(metaAfterFail?.value.activeRestore).toBe(true);
+    expect(metaAfterFail?.value.restoreGeneration).toBe(0);
+    expect(snapAfterFail?.value.status).toBe('FAILED');
+    expect(snapAfterFail?.value.recordCounts.trips).toBe(3);
+
+    // Ordinary writes are strictly blocked while recovery is required.
+    await expect(
+      trips.create({
+        name: 'Must Be Blocked',
+        description: null,
+        currencyCode: 'INR',
+        currencyExponent: 2,
+        startDate: null,
+        endDate: null,
+      }),
+    ).rejects.toBeInstanceOf(RestoreRecoveryRequiredError);
+
+    // Replay recovery snapshot succeeds, clears barrier, increments generation, and marks COMPLETED.
+    const replayResult = await replayRecoverySnapshot(prodDb, coordinator, {
+      closeOtherTabsConfirmed: true,
+    });
+    expect(replayResult.isRecoveryReplay).toBe(true);
+    expect(replayResult.restoreGeneration).toBe(1);
+    expect(await prodDb.trips.count()).toBe(3);
+    expect((await prodDb.trips.get(preRestoreTrip.id))?.name).toBe('Keep Me Safe');
+
+    const metaAfterReplay = await recoveryDb.meta.get(RECOVERY_META_KEY);
+    const snapAfterReplay = await recoveryDb.snapshots.get(RECOVERY_LATEST_SNAPSHOT_KEY);
+    expect(metaAfterReplay?.value.activeRestore).toBe(false);
+    expect(metaAfterReplay?.value.activeRestoreId).toBeNull();
+    expect(metaAfterReplay?.value.activeSnapshotId).toBeNull();
+    expect(metaAfterReplay?.value.restoreGeneration).toBe(1);
+    expect(snapAfterReplay?.value.status).toBe('COMPLETED');
+  });
+
+  it('retains barrier and does not increment generation on Phase 3 verification failure or finalization failure', async () => {
+    const { prodDb, recoveryDb, coordinator } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    await coordinator.initializeMountedGeneration();
+    const { plan } = await buildPlanFromDb(prodDb);
+
+    // 1. Force Phase 3 verification failure by returning a corrupt expense share during post-restore read.
+    const origToArray = prodDb.expenseParticipants.toArray.bind(prodDb.expenseParticipants);
+    let callIdx = 0;
+    const phase3Spy = vi
+      .spyOn(prodDb.expenseParticipants, 'toArray')
+      .mockImplementation((async () => {
+        callIdx += 1;
+        const rows = await origToArray();
+        // Call 1 = Phase 1 snapshot capture; Call 2 = Phase 3 independent verification.
+        if (callIdx === 2) {
+          return rows.map((row, idx) =>
+            idx === 0 ? { ...row, shareAmountMinor: row.shareAmountMinor + 1 } : row,
+          );
+        }
+        return rows;
+      }) as typeof origToArray);
+
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: true,
+      }),
+    ).rejects.toMatchObject({
+      name: 'RestoreExecutionError',
+      phase: 'PHASE_3_VERIFY',
+      barrierRetained: true,
+    });
+    phase3Spy.mockRestore();
+
+    const metaAfterP3 = await recoveryDb.meta.get(RECOVERY_META_KEY);
+    expect(metaAfterP3?.value.activeRestore).toBe(true);
+    expect(metaAfterP3?.value.restoreGeneration).toBe(0);
+
+    // 2. Now simulate finalization failure during recovery replay.
+    const origMetaPut = recoveryDb.meta.put.bind(recoveryDb.meta);
+    const finalizeSpy = vi
+      .spyOn(recoveryDb.meta, 'put')
+      .mockRejectedValueOnce(new Error('Finalization write failed'));
+
+    await expect(
+      replayRecoverySnapshot(prodDb, coordinator, { closeOtherTabsConfirmed: true }),
+    ).rejects.toMatchObject({
+      name: 'RestoreExecutionError',
+      phase: 'FINALIZE',
+      barrierRetained: true,
+    });
+    finalizeSpy.mockImplementation(origMetaPut);
+
+    const metaAfterFinFail = await recoveryDb.meta.get(RECOVERY_META_KEY);
+    expect(metaAfterFinFail?.value.activeRestore).toBe(true);
+    expect(metaAfterFinFail?.value.restoreGeneration).toBe(0);
+    expect(localStorage.getItem(getRestoreGenerationCacheKey(recoveryDb.name))).toBe('0');
+
+    // Subsequent clean replay succeeds!
+    const ok = await replayRecoverySnapshot(prodDb, coordinator, {
+      closeOtherTabsConfirmed: true,
+    });
+    expect(ok.restoreGeneration).toBe(1);
+    expect((await recoveryDb.meta.get(RECOVERY_META_KEY))?.value.activeRestore).toBe(false);
+  });
+
+  it('rejects recovery replay when retained snapshot is missing, tampered, or mismatched', async () => {
+    const { prodDb, recoveryDb, coordinator } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    const { plan } = await buildPlanFromDb(prodDb);
+    await coordinator.initializeMountedGeneration();
+
+    // Create an active barrier with a valid snapshot by failing Phase 2 once.
+    const bulkSpy = vi
+      .spyOn(prodDb.settlements, 'bulkAdd')
+      .mockRejectedValueOnce(new Error('Fail Phase 2'));
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: true,
+      }),
+    ).rejects.toBeInstanceOf(RestoreExecutionError);
+    bulkSpy.mockRestore();
+
+    const savedSnap = (await recoveryDb.snapshots.get(RECOVERY_LATEST_SNAPSHOT_KEY))!;
+
+    // Verify helper computes valid checksum initially
+    expect(await computeRecoverySnapshotChecksum(savedSnap.value)).toBe(
+      savedSnap.value.integrity.sha256,
+    );
+
+    // Tamper with snapshot payload — replay must reject and keep barrier intact.
+    await recoveryDb.snapshots.put({
+      key: RECOVERY_LATEST_SNAPSHOT_KEY,
+      value: {
+        ...savedSnap.value,
+        data: {
+          ...savedSnap.value.data,
+          trips: savedSnap.value.data.trips.map((t, i) =>
+            i === 0 ? { ...t, name: 'Tampered Trip' } : t,
+          ),
+        },
+      },
+    });
+    await expect(
+      replayRecoverySnapshot(prodDb, coordinator, { closeOtherTabsConfirmed: true }),
+    ).rejects.toMatchObject({
+      name: 'RestoreExecutionError',
+      phase: 'RECOVERY_REPLAY',
+      barrierRetained: true,
+    });
+
+    // Delete snapshot — replay must fail closed.
+    await recoveryDb.snapshots.delete(RECOVERY_LATEST_SNAPSHOT_KEY);
+    await expect(
+      replayRecoverySnapshot(prodDb, coordinator, { closeOtherTabsConfirmed: true }),
+    ).rejects.toMatchObject({
+      name: 'RecoveryMetadataUnavailableError',
+    });
+
+    expect((await recoveryDb.meta.get(RECOVERY_META_KEY))?.value.activeRestore).toBe(true);
+  });
+});

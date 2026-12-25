@@ -60,6 +60,12 @@ const EXPECTED_COORDINATED_OPERATIONS = [
 const APPROVED_PRODUCTION_MUTATION_FILES = new Set<string>([
   'src/data/repositories/dexieRepositories.ts',
   'src/data/database/schema.ts',
+  'src/data/backup/restoreService.ts',
+]);
+
+const ORDINARY_MUTATION_FILES = new Set<string>([
+  'src/data/repositories/dexieRepositories.ts',
+  'src/data/database/schema.ts',
 ]);
 
 const PRODUCTION_STORES_PATTERN =
@@ -237,20 +243,37 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
     // future uncoordinated direct mutations (add, put, update, delete, bulkAdd, bulkPut,
     // bulkDelete, clear, modify).
     const srcFiles = walkTsFiles('src');
-    let rwCount = 0;
+    let ordinaryRwCount = 0;
+    let restoreRwCount = 0;
     const unauthorizedHits: DexieMutationHit[] = [];
     for (const file of srcFiles) {
       const rel = relative(process.cwd(), file).replace(/\\/g, '/');
       const text = readFileSync(file, 'utf8');
       const hits = findDexieMutations(text, rel);
       const rwHits = hits.filter((h) => h.kind === 'explicit-rw-tx');
-      rwCount += rwHits.length;
-      if (!APPROVED_PRODUCTION_MUTATION_FILES.has(rel) && hits.length > 0) {
+      if (ORDINARY_MUTATION_FILES.has(rel)) {
+        ordinaryRwCount += rwHits.length;
+      } else if (rel === 'src/data/backup/restoreService.ts') {
+        restoreRwCount += rwHits.length;
+      } else if (hits.length > 0) {
         unauthorizedHits.push(...hits);
       }
     }
     expect(unauthorizedHits, 'Found uncoordinated Dexie mutations outside approved boundary files').toEqual([]);
-    expect(rwCount).toBe(18);
+    // 18 ordinary coordinated rw transactions across dexieRepositories.ts (17) + schema.ts (1).
+    expect(ordinaryRwCount).toBe(18);
+
+    // restoreService.ts must run exclusively through runExclusiveLedgerOperation (never bypass coordinator)
+    // and execute its Phase 2 production replacement in exactly ONE 7-store rw transaction.
+    const restoreSource = readFileSync('src/data/backup/restoreService.ts', 'utf8');
+    expect(restoreSource).toContain("runExclusiveLedgerOperation(\n    'backup.fullReplacementRestore'");
+    expect(restoreSource).toContain("runExclusiveLedgerOperation(\n    'backup.recoveryReplay'");
+    expect(restoreSource).not.toContain('runCoordinatedMutation');
+    expect(restoreSource).not.toContain('localStorage.getItem');
+    // 1 Phase 2 production rw tx + 3 recovery DB rw txs (markFailed, setBarrier, finalize).
+    expect(restoreRwCount).toBe(4);
+    const prodReplaceTxMatches = restoreSource.match(/db\.transaction\(\s*['"]rw['"]/g) ?? [];
+    expect(prodReplaceTxMatches).toHaveLength(1);
 
     // Explicitly verify recoverySchema.ts never mutates any of the 7 production ledger stores.
     const recoverySchemaSource = readFileSync('src/data/database/recoverySchema.ts', 'utf8');

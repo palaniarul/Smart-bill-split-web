@@ -18,6 +18,11 @@ import type {
   SettlementRepository,
   TripRepository,
 } from '../data/repositories/interfaces';
+import { BackupView, type BackupUiService } from '../features/backup/BackupView';
+import {
+  RecoveryStatusBanner,
+  type RecoveryBannerStatus,
+} from '../features/backup/RecoveryStatusBanner';
 import { BalancesView } from '../features/balances/BalancesView';
 import { ExpensesView } from '../features/expenses/ExpensesView';
 import { ReportsView } from '../features/reports/ReportsView';
@@ -42,6 +47,7 @@ export interface AppShellProps {
   readonly expenseRepository?: ExpenseRepository;
   readonly settlementRepository?: SettlementRepository;
   readonly loadTripSettlements?: (tripId: string) => Promise<readonly Settlement[]>;
+  readonly backupService?: BackupUiService;
   readonly initialHash?: string;
 }
 
@@ -58,10 +64,12 @@ export function AppShell({
   expenseRepository,
   settlementRepository,
   loadTripSettlements,
+  backupService,
   initialHash,
 }: AppShellProps): ReactNode {
   const [hash, setHash] = useState<string>(() => initialHash ?? window.location.hash);
   const [dbStatus, setDbStatus] = useState<DbStatus>({ state: 'loading' });
+  const [recoveryStatus, setRecoveryStatus] = useState<RecoveryBannerStatus>({ kind: 'ok' });
 
   useEffect(() => {
     const onHashChange = (): void => setHash(window.location.hash);
@@ -100,6 +108,39 @@ export function AppShell({
       cancelled = true;
     };
   }, [loadHealthSnapshot]);
+
+  const refreshRecoveryStatus = useCallback((): void => {
+    if (!backupService) return;
+    void backupService
+      .getRecoveryStatus()
+      .then((status) => {
+        setRecoveryStatus(status);
+      })
+      .catch(() => {
+        setRecoveryStatus({
+          kind: 'metadata_unavailable',
+          message:
+            'Changes are temporarily paused because Smart Split Bills could not verify recovery protection data. Your existing ledger has not been modified. Please refresh the app or export a backup before retrying.',
+        });
+      });
+  }, [backupService]);
+
+  useEffect(() => {
+    if (!backupService) return;
+    refreshRecoveryStatus();
+    const onFocus = (): void => refreshRecoveryStatus();
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') {
+        refreshRecoveryStatus();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [backupService, refreshRecoveryStatus]);
 
   const resolved = resolveHashRoute(hash);
 
@@ -186,6 +227,19 @@ export function AppShell({
         </header>
 
         <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-6 md:px-8 md:py-8">
+          {/* Non-dismissible recovery / metadata / stale-session banner */}
+          <RecoveryStatusBanner
+            status={recoveryStatus}
+            onOpenBackup={() => navigateHash('#/backup')}
+            onReload={() => {
+              if (backupService) {
+                backupService.reloadApp();
+              } else {
+                window.location.reload();
+              }
+            }}
+          />
+
           {/* Storage honesty notice */}
           <div
             role="note"
@@ -194,8 +248,8 @@ export function AppShell({
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
             <p>
               <strong>Local-only MVP storage:</strong> Browser IndexedDB and future Android WebView
-              storage are separate local databases and do not automatically synchronize. Manual
-              versioned JSON backup and restore arrive in <strong>M6</strong>.
+              storage are separate local databases and do not automatically synchronize. Export
+              verified JSON backups regularly from <strong>Backup &amp; Restore</strong>.
             </p>
           </div>
 
@@ -286,6 +340,15 @@ export function AppShell({
                   settlementRepository={settlementRepository}
                   subView={resolved.reportsSubView ?? { kind: 'list' }}
                   onNavigateHash={navigateHash}
+                />
+              ) : resolved.route.key === 'backup' && backupService ? (
+                <BackupView
+                  service={backupService}
+                  recoveryStatus={recoveryStatus}
+                  onRecoveryStatusChange={() => {
+                    refreshRecoveryStatus();
+                    refreshHealthSnapshot();
+                  }}
                 />
               ) : (
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
