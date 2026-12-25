@@ -636,4 +636,199 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
 
     expect((await recoveryDb.meta.get(RECOVERY_META_KEY))?.value.activeRestore).toBe(true);
   });
+
+  it('runs full Backup Format v2 validation before Phase 2 on recovery replay even with matching SHA-256', async () => {
+    const { prodDb, recoveryDb, coordinator } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    const { plan } = await buildPlanFromDb(prodDb);
+    await coordinator.initializeMountedGeneration();
+
+    // Activate barrier with a valid retained snapshot via a forced Phase 2 failure.
+    const bulkSpy = vi
+      .spyOn(prodDb.settlements, 'bulkAdd')
+      .mockRejectedValueOnce(new Error('Fail Phase 2 to activate barrier'));
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: true,
+      }),
+    ).rejects.toBeInstanceOf(RestoreExecutionError);
+    bulkSpy.mockRestore();
+
+    const baselineProd = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    const baseMeta = (await recoveryDb.meta.get(RECOVERY_META_KEY))!.value;
+    const baseSnap = (await recoveryDb.snapshots.get(RECOVERY_LATEST_SNAPSHOT_KEY))!.value;
+    expect(baseMeta.activeRestore).toBe(true);
+
+    async function writeResignedSnapshot(mutated: typeof baseSnap): Promise<void> {
+      const sha256 = await computeRecoverySnapshotChecksum(mutated);
+      await recoveryDb.snapshots.put({
+        key: RECOVERY_LATEST_SNAPSHOT_KEY,
+        value: {
+          ...mutated,
+          integrity: { ...mutated.integrity, sha256 },
+        },
+      });
+    }
+
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly messageMatch: RegExp;
+      readonly prepare: () => Promise<void>;
+    }> = [
+      {
+        name: 'invalid record structure (extra field) with valid SHA-256',
+        messageMatch: /validation failed before replay/i,
+        prepare: async () => {
+          const mutated = structuredClone(baseSnap) as unknown as {
+            data: { trips: Array<Record<string, unknown>> };
+          } & typeof baseSnap;
+          mutated.data.trips[0]!['unexpectedExtraField'] = 'bad';
+          await writeResignedSnapshot(mutated);
+        },
+      },
+      {
+        name: 'broken referential integrity with valid SHA-256',
+        messageMatch: /validation failed before replay/i,
+        prepare: async () => {
+          const exp = baseSnap.data.expenses.find((e) => e.id === 'exp_1')!;
+          await writeResignedSnapshot({
+            ...baseSnap,
+            data: {
+              ...baseSnap.data,
+              expenses: baseSnap.data.expenses.map((e) =>
+                e.id === exp.id ? { ...e, categoryId: 'cat_missing_nonexistent' } : e,
+              ),
+            },
+          });
+        },
+      },
+      {
+        name: 'invalid EQUAL split shares with valid SHA-256',
+        messageMatch: /validation failed before replay/i,
+        prepare: async () => {
+          await writeResignedSnapshot({
+            ...baseSnap,
+            data: {
+              ...baseSnap.data,
+              expenseParticipants: baseSnap.data.expenseParticipants.map((ep) =>
+                ep.id === 'ep_1' ? { ...ep, shareAmountMinor: ep.shareAmountMinor + 1 } : ep,
+              ),
+            },
+          });
+        },
+      },
+      {
+        name: 'financial balance invariant failure (safe-integer sum overflow) with valid SHA-256',
+        messageMatch: /validation failed before replay/i,
+        prepare: async () => {
+          const mutated = structuredClone(baseSnap);
+          const ts = '2026-12-25T03:00:00.000Z';
+          const overflowExpenses = [
+            {
+              id: 'exp_ovf_1',
+              tripId: 'trip_goa',
+              description: 'Overflow 1',
+              totalAmountMinor: Number.MAX_SAFE_INTEGER,
+              currencyCode: 'INR',
+              payerFriendId: 'f_a',
+              expenseDate: '2026-12-02',
+              splitMethod: 'EQUAL' as const,
+              categoryId: DEFAULT_CATEGORIES[0]!.id,
+              notes: null,
+              createdAt: ts,
+              updatedAt: ts,
+              deletedAt: null,
+            },
+            {
+              id: 'exp_ovf_2',
+              tripId: 'trip_goa',
+              description: 'Overflow 2',
+              totalAmountMinor: Number.MAX_SAFE_INTEGER,
+              currencyCode: 'INR',
+              payerFriendId: 'f_a',
+              expenseDate: '2026-12-02',
+              splitMethod: 'EQUAL' as const,
+              categoryId: DEFAULT_CATEGORIES[0]!.id,
+              notes: null,
+              createdAt: ts,
+              updatedAt: ts,
+              deletedAt: null,
+            },
+          ];
+          const overflowParticipants = [
+            { id: 'ep_ovf_1', expenseId: 'exp_ovf_1', friendId: 'f_b', shareAmountMinor: Number.MAX_SAFE_INTEGER },
+            { id: 'ep_ovf_2', expenseId: 'exp_ovf_2', friendId: 'f_b', shareAmountMinor: Number.MAX_SAFE_INTEGER },
+          ];
+          const expenses = [...mutated.data.expenses, ...overflowExpenses];
+          const expenseParticipants = [...mutated.data.expenseParticipants, ...overflowParticipants];
+          await writeResignedSnapshot({
+            ...mutated,
+            recordCounts: {
+              ...mutated.recordCounts,
+              expenses: expenses.length,
+              expenseParticipants: expenseParticipants.length,
+            },
+            data: {
+              ...mutated.data,
+              expenses,
+              expenseParticipants,
+            },
+          });
+        },
+      },
+      {
+        name: 'checksum mismatch',
+        messageMatch: /checksum mismatch/i,
+        prepare: async () => {
+          // Intentionally keep old integrity.sha256.
+          await recoveryDb.snapshots.put({
+            key: RECOVERY_LATEST_SNAPSHOT_KEY,
+            value: {
+              ...baseSnap,
+              data: {
+                ...baseSnap.data,
+                trips: baseSnap.data.trips.map((t, i) =>
+                  i === 0 ? { ...t, name: 'Corrupted Name Without Resign' } : t,
+                ),
+              },
+            },
+          });
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      await testCase.prepare();
+
+      const txSpy = vi.spyOn(prodDb, 'transaction');
+      let thrown: unknown;
+      try {
+        await replayRecoverySnapshot(prodDb, coordinator, { closeOtherTabsConfirmed: true });
+      } catch (err) {
+        thrown = err;
+      }
+
+      const rwCalls = txSpy.mock.calls.filter((call) => call[0] === 'rw');
+      txSpy.mockRestore();
+
+      expect(thrown, testCase.name).toBeInstanceOf(RestoreExecutionError);
+      const execErr = thrown as RestoreExecutionError;
+      expect(execErr.phase, testCase.name).toBe('RECOVERY_REPLAY');
+      expect(execErr.barrierRetained, testCase.name).toBe(true);
+      expect(execErr.message, testCase.name).toMatch(testCase.messageMatch);
+      expect(rwCalls, `${testCase.name}: must not start Phase 2 rw transaction`).toHaveLength(0);
+
+      // Production DB must remain byte-for-byte untouched.
+      const afterFailProd = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+      expect(afterFailProd.integrity.sha256, testCase.name).toBe(baselineProd.integrity.sha256);
+
+      // Active barrier metadata must remain intact and generation unchanged.
+      const metaAfter = (await recoveryDb.meta.get(RECOVERY_META_KEY))!.value;
+      expect(metaAfter.activeRestore, testCase.name).toBe(true);
+      expect(metaAfter.activeRestoreId, testCase.name).toBe(baseMeta.activeRestoreId);
+      expect(metaAfter.activeSnapshotId, testCase.name).toBe(baseMeta.activeSnapshotId);
+      expect(metaAfter.restoreGeneration, testCase.name).toBe(0);
+    }
+  });
 });

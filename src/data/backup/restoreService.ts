@@ -820,13 +820,39 @@ export async function replayRecoverySnapshot(
         );
       }
 
+      // Run complete Backup Format v2 validation (schema, field types, duplicate IDs &
+      // composite keys, referential integrity, currency/dates/safe integers, split rules,
+      // and M4 calculateTripBalances invariants) BEFORE Phase 2 touches production data.
+      const syntheticEnvelope: BackupEnvelopeV2 = {
+        formatId: BACKUP_FORMAT_ID,
+        backupSchemaVersion: BACKUP_SCHEMA_VERSION,
+        appVersion: snapshot.sourceAppVersion,
+        exportedAt: nowUtcIso(),
+        sourcePlatform: 'WEB',
+        recordCounts: snapshot.recordCounts,
+        data: snapshot.data,
+        integrity: snapshot.integrity,
+      };
+      const validation = validateBackupV2Object(syntheticEnvelope);
+      if (!validation.ok) {
+        const firstIssue =
+          validation.issues[0]?.message ?? 'Recovery snapshot failed Backup Format v2 validation.';
+        throw new RestoreExecutionError(
+          `Recovery snapshot validation failed before replay. Production database was not modified: ${firstIssue}`,
+          'RECOVERY_REPLAY',
+          state.activeRestoreId,
+          state.activeSnapshotId,
+          true,
+        );
+      }
+
       return runPhase2Phase3AndFinalize({
         db,
         recoveryDb,
         restoreId: state.activeRestoreId,
         snapshotId: state.activeSnapshotId,
-        targetData: snapshot.data,
-        targetCounts: snapshot.recordCounts,
+        targetData: validation.envelope.data,
+        targetCounts: validation.envelope.recordCounts,
         isRecoveryReplay: true,
       });
     },
