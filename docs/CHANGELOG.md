@@ -1,0 +1,66 @@
+# Changelog — Smart Split Bills (Web-First)
+
+All notable changes and milestone transitions are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+---
+
+## [Unreleased]
+
+### Added — M0 Web-First Baseline (`smart-split-bills-web/`) — 2026-12-24
+- Established standalone Web-first M0 documentation baseline implementing owner-approved **Option B** (React + TypeScript + Vite + Tailwind CSS + PWA + Dexie/IndexedDB + Vitest + Vercel + future Capacitor Android).
+- Copied verbatim platform-agnostic specs from the preserved Android template workspace:
+  - `docs/PRODUCT_REQUIREMENTS.md`
+  - `docs/BACKUP_RESTORE.md`
+  - `docs/SECURITY_PRIVACY.md`
+  - `docs/schemas/backup-format-v1.schema.json`
+  - `docs/reports/REPORT_TEMPLATE.md`
+  - `.githooks/post-commit`
+  - `scripts/safe-commit-push.sh`
+- Archived historical Android inspection report as `docs/reports/M0_ANDROID_TEMPLATE_BASELINE_REPORT.md`.
+- Created Web-first adapted documentation:
+  - `README.md`, `GEMINI_PROJECT_INSTRUCTIONS.md`, `.gitignore`
+  - `docs/ARCHITECTURE.md`, `docs/DATABASE_SCHEMA.md`, `docs/FINANCIAL_RULES.md`
+  - `docs/TEST_STRATEGY.md`, `docs/ROADMAP.md`, `docs/DECISIONS_AND_ASSUMPTIONS.md`
+  - `docs/FOLDER_STRUCTURE.md`, `docs/RELEASE_CHECKLIST.md`, `docs/CHANGELOG.md`
+  - `.github/workflows/ci.yml`, `scripts/validate-docs-and-schema.py`
+  - `docs/reports/M0_DOCUMENTATION_BASELINE_REPORT.md`
+
+### Decisions Recorded — 2026-12-24
+- **`OD-001` RESOLVED:** Option B (Web-first React/TS/Vite/Responsive Web/Vercel/Capacitor/Dexie) explicitly approved by owner; `/app/applet` Android-only workspace preserved untouched.
+- **`OD-005` Retired:** Android template dependency question does not apply to the standalone Web-first repo.
+- Preserved original Android-only template workspace untouched.
+- Zero M1+ application files (`package.json`, `src/`, `android/`) created.
+
+### Corrected — M0 Independent Review — 2026-12-24
+- Corrected premature "Approved" labels on `ASSUMP-001`–`ASSUMP-007`: restored all of `ASSUMP-001`–`ASSUMP-008` as **Recommended Assumptions** (not confirmed requirements) pending explicit owner sign-off (`OD-004`).
+- Re-opened `OD-004` explicitly in `docs/DECISIONS_AND_ASSUMPTIONS.md`, prioritizing financial rules (`ASSUMP-001`, `ASSUMP-002`, `ASSUMP-004`, `ASSUMP-006`) before M3/M4.
+- Kept original `docs/reports/M0_DOCUMENTATION_BASELINE_REPORT.md` unedited and added `docs/reports/M0_CORRECTION_REVIEW_REPORT.md`.
+
+### Closed — M0 Formal Sign-Off — 2026-12-24
+- Owner formally closed **M0** and approved **`ASSUMP-001`–`ASSUMP-008`** as baseline policies (`OD-004` resolved).
+- Preserved all prior M0 reports unchanged.
+
+### Added — M1 (Application Foundation) — 2026-12-24
+- React 19 + strict TypeScript 5.8 + Vite 6 + Tailwind CSS v4 project setup (`package.json`, `tsconfig*.json`, `vite.config.ts`, `vitest.config.ts`, `eslint.config.js`, `.prettierrc.json`).
+- Vercel SPA & service-worker header config (`vercel.json`) and Capacitor Android packaging config (`capacitor.config.ts`, `webDir: 'dist'`).
+- Minimal zero-dependency PWA manifest (`public/manifest.webmanifest`), vector icon (`public/icon.svg`), and production-only app-shell service worker (`public/sw.js`).
+- Pure domain foundation (`src/domain/entities/types.ts`, `src/domain/validation/guards.ts`) isolated via ESLint `no-restricted-imports`.
+- Dexie v1 database schema (`src/data/database/schema.ts`), additive migration log, default category seeding, repository interfaces (`src/data/repositories/interfaces.ts`), and minimal M1 implementations (`CategoryRepository`, `DatabaseHealthRepository`).
+- Responsive `AppShell` (desktop rail + mobile 6-route bottom bar), explicit local-only storage disclaimer, live DB health diagnostics card, hash routing with 404 Not Found recovery, and `ErrorBoundary`.
+- Automated M1 tests (`tests/unit/guards.test.ts`, `tests/integration/database.test.ts`, `tests/unit/appShell.test.tsx` — 16/16 passing) and activated full CI pipeline (`.github/workflows/ci.yml`).
+- Saved M1 report at `docs/reports/M1_APPLICATION_FOUNDATION_REPORT.md`.
+- No M2+ features (trips/friends/expenses/settlements/financial calculations) implemented.
+
+### Hardened — M1 Final Independent Review — 2026-12-24
+- Hardened `public/sw.js` caching policy (scoped `activate` cleanup, excluded `/api/*`, `*.json`, `/sw.js`, query strings, `no-store`/`private`).
+- Added migration rollback test and 5 service worker audit tests (`docs/reports/M1_FINAL_VERIFICATION_REPORT.md`).
+
+### Added — M2 (Trip and Friend Management) — 2026-12-24
+- Additive non-destructive Dexie schema **v2**: added `tripFriends` join store (`&[tripId+friendId]`), `Trip.description`, `Trip.currencyExponent`, nullable `Trip.startDate`, and idempotent v1 → v2 backfill preserving legacy `friends.tripId` and all v1 records.
+- Pure domain validation (`validateTripInput`, `validateFriendInput`, `isValidCurrencyExponent`, `isValidDateRange`, `looksLikeSensitiveCredential`, `findPotentialDuplicateFriends`).
+- Transactional `DexieTripRepository` and `DexieFriendRepository` with archive/restore retention (no friend hard-delete, no trip archive/delete lifecycle per `OD-007`).
+- Responsive mobile-friendly UI: Trips list, Trip detail, Create/Edit Trip form (`INR` / exponent `2` default), global Friends directory (Active/Archived tabs, trip badges), Add/Edit Friend form (privacy notice + duplicate warning), and accessible confirmation dialogs.
+- Hash routes `#/trips`, `#/trips/<tripId>`, and `#/friends`.
+- Comprehensive M2 unit, integration, migration, and UI tests.
+- Saved M2 report at `docs/reports/M2_TRIP_AND_FRIEND_MANAGEMENT_REPORT.md`.
+- No M3+ features (expenses, splitting, balances, settlements, charts, backup UI) implemented.

@@ -1,0 +1,107 @@
+# Development Roadmap — Smart Split Bills (Web-First)
+
+**Status:** M0 Baseline (Option B Approved)  
+Every milestone ends with a Markdown report under `docs/reports/` and requires owner review before starting the next milestone.
+
+---
+
+## M0 — Documentation and Project Baseline *(Current Milestone)*
+- **Objective:** Establish the standalone Web-first product, architecture, Dexie schema, financial, security, backup, testing, and workflow baseline while preserving the archived Android-only workspace untouched.
+- **Deliverables:** All `docs/*.md` specifications, `README.md`, `GEMINI_PROJECT_INSTRUCTIONS.md`, `.gitignore`, `docs/schemas/backup-format-v1.schema.json`, `docs/reports/REPORT_TEMPLATE.md`, archived `M0_ANDROID_TEMPLATE_BASELINE_REPORT.md`, new `M0_DOCUMENTATION_BASELINE_REPORT.md`, `.github/workflows/ci.yml`, `.githooks/post-commit`, `scripts/safe-commit-push.sh`, and `scripts/validate-docs-and-schema.py`.
+- **Acceptance Criteria:**
+  - Standalone Web-first baseline directory exists cleanly with zero Android template pollution.
+  - All docs agree on Option B (React/TS/Vite/Tailwind/PWA/Dexie/Vitest/Vercel/Capacitor).
+  - Confirmed decisions, approved assumptions, and remaining open decisions are clearly separated.
+  - All 9 financial invariants and 20 edge cases are documented.
+  - Backup JSON Schema (Draft 2020-12) and validator pass cleanly.
+  - No M1+ code (`package.json`, `src/`, `android/`) started yet.
+- **Status:** **Formally Closed (2026-12-24).**
+
+---
+
+## M1 — Application Foundation *(Awaiting Review)*
+- **Objective:** Create the runnable React + TypeScript + Vite + Tailwind + PWA + Dexie + Capacitor scaffold.
+- **Scope:**
+  - `package.json`, strict `tsconfig.json`, `vite.config.ts`, Tailwind CSS v4 setup, responsive design system shell, not-found view & ErrorBoundary.
+  - Web/PWA `manifest.webmanifest`, `icon.svg`, and production-only offline `sw.js`.
+  - Dexie v1 database schema, repository interfaces & minimal M1 implementations (`CategoryRepository`, `DatabaseHealthRepository`), default category seeding, additive non-destructive migration registry.
+  - Capacitor configuration (`capacitor.config.ts` targeting `dist/`) and Vercel SPA config (`vercel.json`).
+  - Vitest + `fake-indexeddb` + React Testing Library setup, ESLint (with `src/domain` isolation rule), Prettier, and full CI workflow.
+- **Acceptance Criteria:**
+  - Production build (`dist/`) succeeds.
+  - Dexie opens, seeds default categories, enforces unique compound index, and passes additive migration test.
+  - Vitest tests, strict type-check, lint, format check, and docs/schema validator pass.
+  - Vercel & Capacitor configs present cleanly.
+  - Zero M2+ trip/expense/settlement/calculation features added prematurely.
+- **Status:** **Formally Accepted & Closed (2026-12-24).**
+
+---
+
+## M2 — Trip and Friend Management *(Awaiting Review)*
+- **Objective:** Manage multiple independent trips with per-trip currency configuration and shared global friend identities across trips.
+- **Scope:** Create/edit/list/open trips (`INR` / exponent `2` default, configurable per trip, optional description & dates); add/edit/list/archive/restore friends; optional payment handle with privacy/credential guard; duplicate-name warning without auto-merging; many-to-many `tripFriends` join table (Dexie schema v2, additive v1 → v2 migration).
+- **Acceptance Criteria:**
+  - Multiple trips work independently with per-trip currency code and exponent.
+  - One friend identity can participate in multiple trips without duplicates.
+  - Archiving a friend preserves historical relationships and blocks new trip links.
+  - Non-destructive v1 → v2 migration and rollback tests pass.
+- **Status:** **Complete (2026-12-24) — Awaiting owner & ChatGPT review before M3.**
+
+---
+
+## M3 — Expense Management
+- **Objective:** Fast, trustworthy expense recording and atomic editing.
+- **Scope:** Add/edit/soft-delete (with confirmation) expenses; independent payer & participant selection; `EQUAL` and `CUSTOM` splits; local historical date picker (`YYYY-MM-DD`, allowing dates before trip start); expense list & detail views.
+- **Acceptance Criteria:**
+  - Payer and participants remain independent.
+  - Invalid custom splits (even ±1 paisa) rejected clearly.
+  - Editing expense + participants runs in one atomic `db.transaction('rw', ...)`.
+  - Historical dates show zero UTC day shift.
+  - Unit & integration tests pass.
+
+---
+
+## M4 — Financial Engine and Balances *(Special Scrutiny)*
+- **Objective:** Harden pure-TS integer minor-unit accounting and deliver the balance dashboard.
+- **Scope:** Pure `src/domain/` engine (money parser/formatter, deterministic equal split, custom validator, balance calculator, trip totals); balance dashboard with explicit sign legend (`To receive` / `Owes` / `Settled`); randomized property-style invariant tests.
+- **Acceptance Criteria:**
+  - All 9 invariants pass automated tests including edge cases 1–11.
+  - Zero floating-point monetary arithmetic in `src/domain/`.
+  - Remainder distribution is deterministic (`friendId` code-unit ascending).
+  - UI totals reconcile 100% with the domain engine.
+
+---
+
+## M5 — Settlements, Payment Handoff, and Reports
+- **Objective:** Close the financial loop with explicit settlements, UPI handoff, reminders, and ledger-derived charts.
+- **Scope:** Record/list/soft-delete settlements; duplicate warning + idempotency; suggested minimum-transfer settlement directions; UPI link/intent handoff + copy/share payment reminder (never auto-confirming); charts (total spent, by category, by friend, contribution summary, settlement summary, outstanding balances).
+- **Acceptance Criteria:**
+  - Settlements affect balances exactly once.
+  - Payment handoff never creates or confirms a settlement automatically.
+  - Charts & reports reconcile identically with the ledger and handle empty/large datasets.
+
+---
+
+## M6 — Backup and Recovery
+- **Objective:** Protect local data and bridge Web ↔ Android.
+- **Scope:** `backup-format-v1` JSON export (`ALL_DATA` and `SINGLE_TRIP`); full 5-step import pipeline (schema → semantic/FK/totals → preview → explicit confirmation → atomic restore); clear errors for invalid/unsupported versions.
+- **Acceptance Criteria:**
+  - Export → wipe → import round-trip succeeds with exact fidelity.
+  - Invalid or unsupported backups leave existing IndexedDB untouched.
+  - Restore rolls back cleanly on failure.
+
+---
+
+## M7 — Release Hardening
+- **Objective:** Prepare MVP for real trips on Web (Vercel) and Android (Capacitor).
+- **Scope:** Responsive UI & accessibility audit, offline PWA & browser-refresh persistence testing, Capacitor Android build & physical device testing (UPI handoff, share sheet, file export/import, restart persistence), performance check, real-trip acceptance test, Vercel production deployment, release checklist sign-off.
+- **Acceptance Criteria:**
+  - All critical workflows verified on Web and Android.
+  - Cross-device backup/restore verified.
+  - Zero critical financial or data-loss defects.
+  - `docs/RELEASE_CHECKLIST.md` signed off.
+
+---
+
+## M8 — Future Enhancements *(Not MVP — Owner Approval Required)*
+Cloud backup, cross-device sync, manager auth, multi-manager trips, friend accounts/views, push notifications, live payment provider integration, percentage/weighted/preset splits, multi-currency FX, receipt attachments, recurring expenses, automatic backup merging, native SQLite migration evaluation.

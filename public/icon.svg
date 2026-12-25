@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Smart Split Bills">
+  <rect width="128" height="128" rx="28" fill="#0f766e" />
+  <rect x="26" y="22" width="76" height="84" rx="12" fill="#f8fafc" />
+  <path d="M42 46h44M42 62h24M42 78h34" stroke="#0f766e" stroke-width="7" stroke-linecap="round" />
+  <circle cx="84" cy="62" r="6" fill="#0d9488" />
+  <path d="M70 92l8-8 8 8" stroke="#0f766e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+</svg>
