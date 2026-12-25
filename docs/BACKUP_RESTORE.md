@@ -1,8 +1,8 @@
 # Backup and Restore Requirements & Technical Design — Smart Split Bills
 
 **M6.1 Status:** **Formally Approved & Closed (2026-12-24)**  
-**M6.2 Status:** **Rev 5 — Final Operational Safety Clarification (OPEN — Awaiting Final Owner Review)**  
-**M6.3 Status:** **NOT STARTED — BLOCKED** *(design approvals do not authorize implementation)*  
+**M6.2 Status:** **CLOSED — Owner Approved Rev 5 (2026-12-25)**  
+**M6.3 Status:** **AUTHORIZED — Implementation Planning Underway (Phase 0; no code implemented yet)**  
 **Historical M0 Baseline Schema (frozen, unchanged):** [docs/schemas/backup-format-v1.schema.json](schemas/backup-format-v1.schema.json)
 
 ### Revision History

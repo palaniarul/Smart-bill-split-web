@@ -1,6 +1,6 @@
 # Decisions and Assumptions Register — Smart Split Bills (Web-First)
 
-**Status:** M0–M5 Formally Closed | M6.1 Formally Approved & Closed | **M6.2 Rev 5 — OPEN, Awaiting Final Owner Review (M6.3 NOT STARTED — BLOCKED)**
+**Status:** M0–M5 Formally Closed | M6.1 CLOSED | **M6.2 CLOSED — Owner Approved Rev 5 (2026-12-25)** | **M6.3 AUTHORIZED — Implementation Planning Underway (Phase 0)**
 
 ---
 
@@ -72,7 +72,7 @@ Formally approved by the Product Owner on **2026-12-24** during M0 formal sign-o
 
 ## 5. M6.2 Decision Register (`OD-01`–`OD-09`) — Design Only *(M6.3 NOT STARTED)*
 
-> Design approvals authorize documentation updates only — **NOT implementation**. Implementation remains blocked until final owner approval of M6.2 Rev 5.
+> M6.2 Rev 5 was formally approved and closed by the owner on 2026-12-25. M6.3 is authorized for **Phase 0 implementation planning only**; no application code may be modified until the owner approves the implementation sequence.
 
 | ID | Decision / Question | Status | Approved / Retained Design Policy | Future M6.3 Implementation Details |
 |---|---|---|---|---|

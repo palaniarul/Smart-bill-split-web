@@ -106,3 +106,8 @@ All notable changes and milestone transitions are documented here. Format follow
 - Added **recovery metadata fail-closed policy** for every coordinated ordinary mutation: reject mutation (`RecoveryMetadataUnavailableError`) if `smart-split-bills-recovery-db` fails to open or `meta['restoreState']` is missing, unreadable, or invalid; never fall back to `localStorage` as authoritative state (`localStorage` remains cache-only); added safe user-facing recovery/error message.
 - Preserved all Rev 4 decisions, `OD-05`, `OD-09`, `APP_VERSION = "0.0.0"`, seven-store payload, Dexie `v2`, M3–M5 financial rules, fail-closed Web Locks policy, durable active-restore barrier, and atomic finalization.
 - Documentation-only: zero code, schema, migrations, dependencies, tests, builds, or Git operations. **M6.2 remains OPEN; M6.3 NOT STARTED — BLOCKED.**
+
+### Closed & Authorized — M6.2 Rev 5 Approved / M6.3 Phase 0 Planning — 2026-12-25
+- **M6.1:** CLOSED (2026-12-24).
+- **M6.2:** **CLOSED** — Owner formally approved Rev 5 on 2026-12-25. All approved M6.2 technical decisions remain preserved verbatim.
+- **M6.3:** **AUTHORIZED** — Phase 0 implementation planning completed (`docs/reports/M6_3_PHASE_0_IMPLEMENTATION_PLAN.md`). No application code, tests, dependencies, schema, or migrations modified.
