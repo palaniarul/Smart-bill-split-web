@@ -1,6 +1,6 @@
 # Decisions and Assumptions Register — Smart Split Bills (Web-First)
 
-**Status:** M0 Formally Closed (2026-12-24) — M1 Application Foundation Authorised
+**Status:** M0–M5 Formally Closed | **M6.1 Formally Approved & Closed (2026-12-24)** — **Next Milestone: M6.2 (Design Only; No Implementation Yet)**
 
 ---
 
@@ -24,6 +24,11 @@
 | CD-14 | Source control | GitHub (`smart-split-bills`, default branch `main`); attempt safe automatic push after authorized commits (never force-push) | Blueprint §3 + M1 Authorisation |
 | CD-15 | Project isolation & preservation | Strictly **Smart Split Bills** only. Existing Android-only workspace (`/app/applet`) is preserved completely untouched as a reference workspace. | Explicit Owner Direction |
 | CD-16 | M0 closure | **M0 formally accepted and closed** on 2026-12-24; prior M0 reports preserved unchanged without retroactive edits. | M0 Formal Sign-Off |
+| CD-17 | M6.1 backup scope | Complete application backup covering all 7 persisted Dexie v2 stores (`trips`, `friends` incl. archived, `tripFriends`, `categories`, `expenses` incl. soft-deleted, `expenseParticipants`, `settlements` incl. soft-deleted) preserving original IDs, relationships, timestamps, currency settings, split methods, individual shares, archived states, and historical records without recalculation or identity merging. | M6.1 Owner Approval (2026-12-24) |
+| CD-18 | M6.1 backup format & versioning | Versioned JSON (`smart-split-bills-backup-YYYY-MM-DD.json`) containing format identifier, **independent backup schema version** (decoupled from Dexie schema version), app version, export timestamp, complete DB contents, declared record counts, and integrity metadata. | M6.1 Owner Approval (2026-12-24) |
+| CD-19 | M6.1 restore strategy (`OD-003`) | **FULL REPLACEMENT ONLY** in M6 MVP: parse → validate → preview impact → explicit user confirmation → atomic replacement → verify restored data → refresh app. No merge, partial restore, selective restore, or automatic duplicate resolution. | M6.1 Owner Approval (2026-12-24) |
+| CD-20 | M6.1 safety & offline boundary | Offline-only, zero external transmission, atomic all-or-nothing restore, reject malformed/unsupported versions without guesswork migration, no M3–M5 financial logic changes, and Dexie schema remains **v2** unless a separately justified migration is approved. | M6.1 Owner Approval (2026-12-24) |
+| CD-21 | M6.1 closure & gate | **M6.1 formally closed (2026-12-24).** Out of scope: cloud backup/sync, scheduled backups, multi-device sync, merge/selective restore, friend accounts/login, automatic Google Drive uploads. **No implementation until M6.2 design is approved.** | M6.1 Owner Approval (2026-12-24) |
 
 ---
 
@@ -51,6 +56,7 @@ Formally approved by the Product Owner on **2026-12-24** during M0 formal sign-o
 | **OD-001** | Technology stack (Android-only template vs. dual Android + Web) | **RESOLVED — Option B Approved.** Separate Web-first project (`smart-split-bills-web/`) using React + TypeScript + Vite + Responsive Web + Vercel + Capacitor + Dexie/IndexedDB. `/app/applet` Android template preserved untouched. | 2026-12-24 |
 | **OD-004** | Baseline assumption policies (`ASSUMP-001`–`ASSUMP-008`) | **RESOLVED — Owner-Approved.** All eight baseline policies formally signed off on 2026-12-24. | 2026-12-24 |
 | **OD-005** | Unused Android template dependencies | **RETIRED / N/A** for Web-first repository. | 2026-12-24 |
+| **OD-003** | Backup restore strategy (partial/merge vs. full replacement) | **RESOLVED (M6.1) — Full replacement only in M6 MVP.** No merge, partial, or selective restore. | 2026-12-24 |
 
 ---
 
@@ -59,6 +65,5 @@ Formally approved by the Product Owner on **2026-12-24** during M0 formal sign-o
 | ID | Question | Current Status | Needed By |
 |---|---|---|---|
 | **OD-002** | **GitHub remote configuration:** Local Git repo initialized on branch `main` inside `smart-split-bills-web/`. Owner must create/authenticate the remote GitHub repository `smart-split-bills` and supply/configure the remote URL before pushing. | **OPEN** (no remote invented; no push claimed) | **Before remote push / Vercel Git deploy** |
-| **OD-003** | **Single-trip backup restore behavior:** Scoped replace/add for `SINGLE_TRIP` vs. `ALL_DATA` full replace only in MVP. | **OPEN** | **Before M6** |
-| **OD-006** | **Backup format v2 alignment:** Dexie schema v2 added `tripFriends`, `Trip.description`, `Trip.currencyExponent`, nullable `Trip.startDate`, and global `friends` identities. `backup-format-v1.schema.json` remains frozen as the M0 baseline; formalize `backup-format-v2.schema.json` (with v1 import migration support) before implementing M6 export/import. | **OPEN** | **Before M6** |
-| **OD-007** | **Trip archiving and deletion lifecycle:** M2 omits trip archive/delete UI because deletion rules (e.g., whether archived trips remain editable or purgeable) are not yet specified. `Trip.archivedAt` column is preserved for future use. | **OPEN** | **Before M3 or M7** |
+| **OD-006** | **Concrete backup JSON Schema & integrity metadata spec:** M6.1 approved an independent backup schema version, record counts, integrity metadata, and full 7-store Dexie v2 coverage (preserving `backup-format-v1.schema.json` frozen as M0 baseline). Concrete JSON Schema artifact, checksum algorithm, and legacy v1 handling remain to be finalized. | **OPEN (M6.2 Design Scope)** | **M6.2 approval before implementation** |
+| **OD-007** | **Trip archiving and deletion lifecycle:** M2 omits trip archive/delete UI because deletion rules (e.g., whether archived trips remain editable or purgeable) are not yet specified. `Trip.archivedAt` column is preserved for future use. | **OPEN** | **Before M7** |

@@ -64,3 +64,10 @@ All notable changes and milestone transitions are documented here. Format follow
 - Comprehensive M2 unit, integration, migration, and UI tests.
 - Saved M2 report at `docs/reports/M2_TRIP_AND_FRIEND_MANAGEMENT_REPORT.md`.
 - No M3+ features (expenses, splitting, balances, settlements, charts, backup UI) implemented.
+
+### Documented & Closed — M6.1 (Backup and Restore Requirements & Design) — 2026-12-24
+- Formally documented owner-approved **M6.1** decisions in `docs/BACKUP_RESTORE.md`, `docs/ROADMAP.md`, and `docs/DECISIONS_AND_ASSUMPTIONS.md` (`CD-17`–`CD-21`, `OD-003` resolved).
+- Recorded complete 7-store Dexie v2 backup scope (preserving IDs, timestamps, archived friends, soft-deleted records, shares, and currency settings), versioned JSON format with independent backup schema version, full-replacement-only atomic restore, complete validation and offline safety requirements, and explicit out-of-scope boundaries.
+- Recorded **M6.1 as formally closed** and **M6.2 as the next milestone** (no implementation until M6.2 design is approved; Dexie schema remains v2).
+- Saved completion report at `docs/reports/M6_1_BACKUP_AND_RESTORE_REQUIREMENTS_REPORT.md`.
+- Documentation-only change: zero application code, schema, migration, dependency, or M6.2 implementation edits.

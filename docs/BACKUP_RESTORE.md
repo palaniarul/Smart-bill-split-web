@@ -1,106 +1,141 @@
-# Backup and Restore Strategy — Smart Split Bills
+# Backup and Restore Requirements & Design — Smart Split Bills
 
-**Status:** M0 Baseline  
-**Canonical Schema:** [docs/schemas/backup-format-v1.schema.json](schemas/backup-format-v1.schema.json)
-
----
-
-## 1. Purpose
-
-In the MVP, data lives strictly in the device's local database (Room SQLite on Android or IndexedDB/Dexie on Web). **Android storage and Web storage are completely separate environments.** Manual versioned JSON backup/restore is the primary protection against device loss, accidental clear-data, and the initial bridge for transferring data between devices or platforms.
+**Status:** **M6.1 — Formally Approved & Closed (2026-12-24)**  
+**Next Milestone:** **M6.2** (Detailed Technical Design — no implementation until M6.2 design is approved)  
+**Historical M0 Baseline Schema (frozen, unchanged):** [docs/schemas/backup-format-v1.schema.json](schemas/backup-format-v1.schema.json)
 
 ---
 
-## 2. Backup File Format (`backup-format-v1`)
+## 1. Purpose & Project Context
 
-| Top-Level Field | Type | Description |
-|---|---|---|
-| `formatId` | String (`"smart-split-bills-backup"`) | Identifies the file as a Smart Split Bills financial record |
-| `schemaVersion` | Integer (`1`) | Strict schema version for compatibility & rejection checks |
-| `scope` | Enum (`"ALL_DATA"` \| `"SINGLE_TRIP"`) | Indicates whether the export contains all manager trips or one trip |
-| `exportedAt` | String (ISO-8601 UTC) | Timestamp when export was generated |
-| `appVersion` | String | Exporting application version (e.g., `"0.1.0"`) |
-| `sourcePlatform` | Enum (`"ANDROID"` \| `"WEB"` \| `"UNKNOWN"`) | Informational metadata only |
-| `categories` | Array\<Category\> | All referenced (and optionally default) categories |
-| `trips` | Array\<Trip\> | One or more trips (exactly 1 when `scope == "SINGLE_TRIP"`) |
-| `friends` | Array\<Friend\> | All friends belonging to exported trips (active and archived) |
-| `expenses` | Array\<Expense\> | All expenses belonging to exported trips (including soft-deleted history if present) |
-| `expenseParticipants` | Array\<ExpenseParticipant\> | All participant allocations for exported expenses |
-| `settlements` | Array\<Settlement\> | All settlements belonging to exported trips |
+Smart Split Bills is a local-first expense-splitting application (React + TypeScript + Vite, Dexie + IndexedDB, Bun package manager, Web and future Android via Capacitor). One trip manager maintains expenses for friends without requiring friend accounts.
 
-**Recommended filename convention:**
-- All data: `smart-split-bills-all-YYYY-MM-DD-HHmm.json`
-- Single trip: `smart-split-bills-<trip-slug>-YYYY-MM-DD.json`
+- **Database Baseline:** Existing Dexie schema is **v2** (`CURRENT_SCHEMA_VERSION = 2`).
+- **Completed Baseline:** **M3–M5** are formally completed and closed.
+- **Why Manual Backup Exists:** Browser IndexedDB and Android WebView IndexedDB are completely separate local storage environments with no automatic synchronization. Manual versioned JSON backup/restore protects against device loss, accidental data clearing, and enables offline backup/recovery.
 
 ---
 
-## 3. Export Flows
+## 2. Owner-Approved M6.1 Architectural Constraints
 
-1. **Export All Manager Data:** Exports all categories, trips, friends, expenses, expense participants, and settlements into one `ALL_DATA` JSON file.
-2. **Export Single Trip:** Exports one trip, its friends, its expenses, its participants, its settlements, and any categories referenced by those expenses into a `SINGLE_TRIP` JSON file.
-3. **Delivery:**
-   - Android: Android Storage Access Framework (`ACTION_CREATE_DOCUMENT`) or Share Sheet (no broad storage permissions required).
-   - Web: File download (`Blob` + `<a download>`).
-4. **Warning banner:** Remind the manager that backup files contain **financial trip records** and should be stored safely.
-
----
-
-## 4. Import & Restore Safeguards (Mandatory 5-Step Pipeline)
-
-Never modify existing database state before **all** checks pass and the manager explicitly confirms.
-
-### Step 1 — Parse & Schema Check
-- Reject non-JSON or oversized malformed files cleanly.
-- Verify `formatId == "smart-split-bills-backup"`.
-- Verify `schemaVersion` is a supported integer (`1`). Reject unknown/future versions with an explicit message (e.g., *"Unsupported backup schema version 2. Please update the app."*).
-- Validate every field type, required property, enum value, integer bounds, and `YYYY-MM-DD` / ISO-8601 format against `backup-format-v1.schema.json`.
-
-### Step 2 — Semantic & Referential Integrity Check
-- No duplicate primary keys within any collection.
-- `SINGLE_TRIP` backup must contain exactly 1 trip.
-- Every `friend.tripId` exists in `trips`.
-- Every `expense.tripId` exists in `trips`.
-- Every `expense.payerFriendId` exists in `friends` **with the same `tripId`**.
-- Every `expense.categoryId` (if non-null) exists in `categories`.
-- Every `expense.currencyCode` matches its parent `trip.currencyCode`.
-- Every `expenseParticipant.expenseId` exists in `expenses`, and `friendId` exists in `friends` **with the same `tripId`**.
-- No duplicate `(expenseId, friendId)` pairs.
-- Every expense has at least 1 participant, and `sum(shareAmountMinor) == expense.totalAmountMinor` exactly.
-- Every `settlement.tripId` exists in `trips`, `fromFriendId != toFriendId`, both friends exist in `friends` with the same `tripId`, `amountMinor > 0`, and `currencyCode` matches parent `trip.currencyCode`.
-- Computed trip net balance sum across all friends (active expenses + active settlements) equals `0`.
-- Reject invalid dates (e.g., `2026-02-30`) and `trip.endDate < trip.startDate`.
-
-### Step 3 — Preview Summary
-Show the manager a plain-language preview **before** writing anything:
-- Backup scope (`All data` vs. `Single trip`), export timestamp, app version, source platform.
-- Count of trips, friends (active + archived), expenses, settlements.
-- Trip names and date ranges.
-- Explicit **replacement warning**: restoring replaces existing local data for the target scope (`ALL_DATA` replaces all local data).
-
-### Step 4 — Explicit Confirmation
-- Require an explicit destructive-action confirmation button (e.g., *"Replace All Local Data & Restore"*).
-- Strongly recommend creating an export of current data before replacing (offer a quick *"Export Current Data First"* button in M6).
-- **No automatic merging** in MVP (merge rules are complex and unapproved; see `OD-003`).
-
-### Step 5 — Atomic Transactional Restore
-- Execute all deletes and inserts inside **one database transaction**.
-- If any constraint or write error occurs, roll back completely so existing data remains untouched.
-- Report explicit success summary or clear error message with failure reason.
+1. **Dexie schema remains `v2`** unless a separately justified migration is explicitly approved.
+2. **Backup schema version is independent** of the Dexie database schema version.
+3. **Full replacement restore only** in M6 MVP (no merge, partial, or selective restore).
+4. **No implementation** until the **M6.2** design is formally approved.
+5. **No changes** to M3–M5 financial calculation rules or logic during backup or restore.
 
 ---
 
-## 5. Android Auto-Backup Considerations
+## 3. Approved Backup Scope (Complete Application Backup)
 
-Note that Android's template `AndroidManifest.xml` currently has `android:allowBackup="true"` with empty sample `backup_rules.xml` and `data_extraction_rules.xml`. Before release (M6/M7), review and explicitly configure backup rules so local database restores behave predictably across app reinstalls without silently re-introducing stale state.
+Every backup covers **all persisted business data** across all 7 Dexie v2 stores:
+
+| Store | Included Data |
+|---|---|
+| `trips` | All trips (including currency code, currency exponent, description, dates, archived state) |
+| `friends` | All friends, **including archived friends** (optional payment handle, archived state) |
+| `tripFriends` | All trip-friend membership links (many-to-many associations, archived state) |
+| `categories` | All categories (default and custom) |
+| `expenses` | All expenses, **including soft-deleted expenses** |
+| `expenseParticipants` | All expense participant records and individual minor-unit shares |
+| `settlements` | All settlements, **including soft-deleted settlements** |
+
+**Fidelity Rules:**
+- Preserve original IDs, relationships, timestamps (`createdAt`, `updatedAt`, `archivedAt`, `deletedAt`), currency settings (`currencyCode`, `currencyExponent`), split methods (`EQUAL` / `CUSTOM`), individual shares, archived states, and historical records.
+- Do **not** recalculate financial records or merge identities during backup or restore.
 
 ---
 
-## 6. Future Cloud Backup & Sync (M8+ Only)
+## 4. Approved Backup Format (Versioned JSON)
 
-Requires a separate approved design covering:
-- Manager authentication & identity
-- Encryption in transit and at rest (consider optional user-managed E2EE passphrase)
-- Cloud storage backend & cost/retention policy
-- Conflict resolution & deterministic merge rules
-- Device loss / account recovery
-- Permanent data deletion & privacy policy
+Manual backup uses a versioned JSON file containing:
+
+| Required Section / Field | Purpose |
+|---|---|
+| Format identifier | Uniquely identifies the file as a Smart Split Bills backup |
+| Independent backup schema version | Integer version **independent** of the Dexie database schema version |
+| Application version | Identifies the exporting application version |
+| Export timestamp | ISO-8601 UTC timestamp when the backup was generated |
+| Complete database contents | All 7 persisted stores listed in Section 3 |
+| Record counts | Declared per-store record counts for strict pre-restore validation |
+| Integrity metadata | Metadata verifying backup completeness and integrity (exact algorithm/shape to be finalized in M6.2) |
+
+**Suggested filename:** `smart-split-bills-backup-YYYY-MM-DD.json`
+
+*(Note: `docs/schemas/backup-format-v1.schema.json` remains preserved untouched as the frozen M0 historical baseline covering the pre-M2 single-trip/v1 schema. Formal alignment of the concrete M6 JSON Schema artifact and any legacy v1 compatibility decision belong to M6.2.)*
+
+---
+
+## 5. Approved Restore Strategy (Full Replacement Only)
+
+**FULL REPLACEMENT ONLY** — No merge, partial restore, selective restore, or automatic duplicate resolution is included in M6 MVP.
+
+Mandatory restore workflow:
+1. **Select file:** Accept a backup JSON file from the manager.
+2. **Parse & validate:** Parse and run the complete validation suite (Section 6) before touching the database.
+3. **Preview impact:** Display backup details (format/version, app version, export timestamp, record counts, trip summaries) and clear replacement impact warning.
+4. **Explicit confirmation:** Require explicit user confirmation acknowledging that all existing local business data will be replaced.
+5. **Atomic replacement:** Replace all persisted business data inside a single atomic transaction (`all records or none`).
+6. **Verify restored data:** Confirm the restored store contents and counts match the validated backup.
+7. **Refresh application:** Refresh application state/view after restore succeeds.
+
+---
+
+## 6. Validation Requirements
+
+Reject malformed, tampered, or unsupported backups **before modifying the database**. Validate:
+
+- File format (valid JSON, non-corrupted structure, expected format identifier).
+- Backup schema version (supported integer version; reject unknown/unsupported versions explicitly — no guesswork migration).
+- Required fields and data types across all metadata and entity records.
+- Duplicate IDs within every collection (and unique composite keys such as `[tripId+friendId]` and `[expenseId+friendId]`).
+- Referential integrity across all 7 stores (`tripFriends`, `expenses`, `expenseParticipants`, `settlements`, `categories`).
+- Expense participant and share consistency (non-empty participants, no duplicate `(expenseId, friendId)`, valid payer/participant membership).
+- Equal-split deterministic rules (`ASSUMP-001`: ascending `friendId` code-unit order, `+1` minor unit to first `r` participants, total exact match).
+- Positive custom shares (`> 0`, `ASSUMP-002`) and exact sum equal to `totalAmountMinor`.
+- Settlement amounts (`> 0`), distinct sender/receiver, references, and MVP status (`'RECORDED'`, `ASSUMP-003`).
+- Currency code and currency exponent consistency (trip vs. expense/settlement).
+- Safe-integer financial arithmetic and approved maximum single-entry limits (`ASSUMP-004`).
+- Declared record counts matching actual array lengths for every store.
+
+*(Also reject invalid Gregorian calendar dates such as `2026-02-30` and verify `endDate >= startDate` where applicable.)*
+
+---
+
+## 7. Mandatory Safety Requirements
+
+- **Atomic restore:** All records replaced or none (rollback leaves existing database completely unchanged).
+- **No silent overwrites:** Existing data must never be overwritten without preview and explicit confirmation.
+- **Zero mutation on failure:** Failed validation or failed restoration must leave existing data unchanged.
+- **No unsupported-version guesswork:** Unknown/future backup versions are rejected cleanly with a clear error message.
+- **Financial logic immutability:** No changes to M3–M5 financial calculations.
+- **Offline-only:** Both backup export and restore must work completely offline.
+- **No external transmission:** Backup data must never be transmitted to external services.
+- **Schema protection:** No destructive database schema changes without separate explicit approval.
+
+---
+
+## 8. Explicitly Out of Scope (M6 MVP)
+
+- Cloud backup and synchronization.
+- Automatic scheduled backups.
+- Multi-device synchronization.
+- Merge restoration.
+- Selective restoration (including single-trip partial restore).
+- Friend accounts and login.
+- Automatic Google Drive uploads.
+
+---
+
+## 9. Android Auto-Backup Consideration (Pre-Release M7)
+
+Before Android release (M7), review Android's `backup_rules.xml` and `data_extraction_rules.xml` so platform auto-backup behaves predictably and does not silently re-introduce stale database state after manual restores.
+
+---
+
+## 10. Items Deferred to M6.2 Design
+
+- Exact backup schema version number, format identifier constant, and concrete Draft 2020-12 JSON Schema file.
+- Exact integrity metadata structure/checksum algorithm (offline browser/WebView compatible).
+- Handling strategy (reject cleanly vs. read-only converter) for legacy M0 `backup-format-v1` JSON files.
+- Exact UI flow, file-size limits, error messaging, and post-restore refresh mechanism.
