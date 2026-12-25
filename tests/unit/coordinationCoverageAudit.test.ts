@@ -57,6 +57,124 @@ const EXPECTED_COORDINATED_OPERATIONS = [
   'database.ensureSeedCategories',
 ] as const;
 
+const APPROVED_PRODUCTION_MUTATION_FILES = new Set<string>([
+  'src/data/repositories/dexieRepositories.ts',
+  'src/data/database/schema.ts',
+]);
+
+const PRODUCTION_STORES_PATTERN =
+  '(?:trips|friends|tripFriends|categories|expenses|expenseParticipants|settlements)';
+
+const DIRECT_MUTATION_METHODS = [
+  'add',
+  'put',
+  'update',
+  'delete',
+  'bulkAdd',
+  'bulkPut',
+  'bulkDelete',
+  'clear',
+  'modify',
+] as const;
+
+const DIRECT_MUTATION_METHODS_PATTERN = DIRECT_MUTATION_METHODS.join('|');
+
+interface DexieMutationHit {
+  readonly file: string;
+  readonly line: number;
+  readonly kind: string;
+  readonly snippet: string;
+}
+
+/**
+ * Strips single-line and block comments while preserving line breaks so line numbers
+ * remain accurate and comments neither cause false positives nor hide mutations.
+ */
+function stripComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '))
+    .replace(/\/\/[^\n]*/g, (match) => ' '.repeat(match.length));
+}
+
+function getLineNumber(source: string, index: number): number {
+  let line = 1;
+  for (let i = 0; i < index; i += 1) {
+    if (source.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+function findDexieMutations(rawSource: string, file: string): DexieMutationHit[] {
+  const source = stripComments(rawSource);
+  const hits: DexieMutationHit[] = [];
+  const seen = new Set<string>();
+
+  const record = (index: number, kind: string, snippet: string) => {
+    const line = getLineNumber(source, index);
+    const key = `${line}:${kind}:${snippet}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hits.push({ file, line, kind, snippet: snippet.replace(/\s+/g, ' ').trim() });
+  };
+
+  const patterns: ReadonlyArray<readonly [string, RegExp]> = [
+    [
+      'explicit-rw-tx',
+      /\.\s*transaction\s*\(\s*['"]rw['"]/g,
+    ],
+    [
+      'store-direct-mutation',
+      new RegExp(
+        `\\.\\s*${PRODUCTION_STORES_PATTERN}\\s*\\.\\s*(?:${DIRECT_MUTATION_METHODS_PATTERN})\\s*\\(`,
+        'g',
+      ),
+    ],
+    [
+      'table-call-mutation',
+      new RegExp(
+        `\\.\\s*table\\s*\\(\\s*['"]${PRODUCTION_STORES_PATTERN}['"]\\s*\\)\\s*\\.\\s*(?:${DIRECT_MUTATION_METHODS_PATTERN})\\s*\\(`,
+        'g',
+      ),
+    ],
+    [
+      'bulk-mutation-any-receiver',
+      /\.\s*(?:bulkAdd|bulkPut|bulkDelete)\s*\(/g,
+    ],
+    [
+      'collection-mutation',
+      /\.\s*(?:toCollection)\s*\(\s*\)\s*\.\s*(?:delete|modify)\s*\(/g,
+    ],
+    [
+      'where-chain-mutation',
+      new RegExp(
+        `\\.\\s*${PRODUCTION_STORES_PATTERN}\\s*\\.\\s*where\\s*\\([\\s\\S]{0,160}?\\.\\s*(?:delete|modify)\\s*\\(`,
+        'g',
+      ),
+    ],
+  ];
+
+  for (const [kind, regex] of patterns) {
+    regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(source)) !== null) {
+      record(match.index, kind, match[0]);
+    }
+  }
+
+  return hits.sort((a, b) => a.line - b.line);
+}
+
+function findViolationsInVirtualSource(files: Readonly<Record<string, string>>): DexieMutationHit[] {
+  const violations: DexieMutationHit[] = [];
+  for (const [relPath, text] of Object.entries(files)) {
+    const hits = findDexieMutations(text, relPath);
+    if (!APPROVED_PRODUCTION_MUTATION_FILES.has(relPath)) {
+      violations.push(...hits);
+    }
+  }
+  return violations;
+}
+
 function walkTsFiles(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir)) {
@@ -114,27 +232,32 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
     }
     expect(EXPECTED_COORDINATED_OPERATIONS).toHaveLength(18);
 
-    // Every .transaction('rw', ...) across the entire src/ tree must reside strictly in
-    // dexieRepositories.ts (17) or schema.ts (1) — preventing future uncoordinated write paths.
+    // Every .transaction('rw', ...) AND every direct/implicit Dexie mutation API across the
+    // entire src/ tree must reside strictly in dexieRepositories.ts or schema.ts — preventing
+    // future uncoordinated direct mutations (add, put, update, delete, bulkAdd, bulkPut,
+    // bulkDelete, clear, modify).
     const srcFiles = walkTsFiles('src');
     let rwCount = 0;
+    const unauthorizedHits: DexieMutationHit[] = [];
     for (const file of srcFiles) {
       const rel = relative(process.cwd(), file).replace(/\\/g, '/');
       const text = readFileSync(file, 'utf8');
-      const matches = text.match(/\.transaction\(\s*['"]rw['"]/g) ?? [];
-      if (matches.length > 0) {
-        expect(
-          ['src/data/repositories/dexieRepositories.ts', 'src/data/database/schema.ts'],
-          `Unexpected uncoordinated rw transaction found in ${rel}`,
-        ).toContain(rel);
-        rwCount += matches.length;
+      const hits = findDexieMutations(text, rel);
+      const rwHits = hits.filter((h) => h.kind === 'explicit-rw-tx');
+      rwCount += rwHits.length;
+      if (!APPROVED_PRODUCTION_MUTATION_FILES.has(rel) && hits.length > 0) {
+        unauthorizedHits.push(...hits);
       }
     }
+    expect(unauthorizedHits, 'Found uncoordinated Dexie mutations outside approved boundary files').toEqual([]);
     expect(rwCount).toBe(18);
+
+    // Explicitly verify recoverySchema.ts never mutates any of the 7 production ledger stores.
+    const recoverySchemaSource = readFileSync('src/data/database/recoverySchema.ts', 'utf8');
+    expect(findDexieMutations(recoverySchemaSource, 'src/data/database/recoverySchema.ts')).toEqual([]);
 
     // Strictly zero localStorage reads in coordinator or recovery schema.
     const coordSource = readFileSync('src/data/coordination/ledgerCoordinator.ts', 'utf8');
-    const recoverySchemaSource = readFileSync('src/data/database/recoverySchema.ts', 'utf8');
     expect(coordSource).not.toContain('localStorage.getItem');
     expect(recoverySchemaSource).not.toContain('localStorage.getItem');
 
@@ -155,6 +278,51 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
       'tripFriends',
       'trips',
     ]);
+  });
+
+  it('detects uncoordinated direct Dexie mutations in negative fixture tests across all required APIs', () => {
+    const negativeFixtures: ReadonlyArray<readonly [string, string, string]> = [
+      ['add', 'src/features/trips/rogueAdd.ts', 'await db.trips.add(trip);'],
+      ['put', 'src/features/friends/roguePut.ts', 'await db.friends.put(friend);'],
+      ['update', 'src/features/trips/rogueUpdate.ts', "await db.tripFriends.update('tf1', { archivedAt: null });"],
+      ['delete', 'src/features/expenses/rogueDelete.ts', "await db.expenses.delete('e1');"],
+      ['bulkAdd', 'src/features/expenses/rogueBulkAdd.ts', 'await db.expenseParticipants.bulkAdd(rows);'],
+      ['bulkPut', 'src/features/expenses/rogueBulkPut.ts', 'await db.expenseParticipants.bulkPut(rows);'],
+      ['bulkDelete', 'src/features/expenses/rogueBulkDelete.ts', "await db.expenseParticipants.bulkDelete(['ep1']);"],
+      ['clear', 'src/features/settlements/rogueClear.ts', 'await db.settlements.clear();'],
+      ['categories.put', 'src/features/categories/rogueCat.ts', 'await db.categories.put(category);'],
+      ['table().put', 'src/features/backup/rogueTable.ts', "await tx.table('trips').put(trip);"],
+      ['table().clear', 'src/features/backup/rogueTableClear.ts', "await db.table('settlements').clear();"],
+      ['where().delete()', 'src/features/expenses/rogueWhere.ts', "await db.expenses.where('tripId').equals('t1').delete();"],
+      ['toCollection().modify()', 'src/features/trips/rogueCollection.ts', 'await db.trips.toCollection().modify(fn);'],
+      ['aliased bulkPut', 'src/features/expenses/rogueAlias.ts', 'const t = db.expenses; await t.bulkPut(items);'],
+      ['multiline direct call', 'src/features/expenses/rogueMultiline.ts', "await db\n  .expenses\n  .delete('e1');"],
+      ['explicit rw tx', 'src/features/trips/rogueTx.ts', "await db.transaction('rw', db.trips, async () => {});"],
+    ];
+
+    for (const [label, filePath, code] of negativeFixtures) {
+      const violations = findViolationsInVirtualSource({ [filePath]: code });
+      expect(violations.length, `Expected negative fixture "${label}" (${filePath}) to be detected`).toBeGreaterThan(0);
+    }
+
+    // Comments and standard JS / repository APIs must NOT trigger false positives.
+    const safeFixtures: Readonly<Record<string, string>> = {
+      'src/features/trips/safeCommentsAndCalls.ts': `
+        // await db.trips.add(commentedOut);
+        /* await db.friends.clear(); */
+        const seen = new Set<string>();
+        seen.add('id_1');
+        seen.delete('id_1');
+        seen.clear();
+        const cache = new Map<string, number>();
+        cache.delete('k');
+        cache.clear();
+        await tripRepository.update('t1', input);
+        await db.trips.get('t1');
+        await db.expenses.toArray();
+      `,
+    };
+    expect(findViolationsInVirtualSource(safeFixtures)).toEqual([]);
   });
 
   it('verifies behaviorally that ALL 18 mutation paths reject on active barrier, missing metadata, and absent Web Locks with zero writes', async () => {
