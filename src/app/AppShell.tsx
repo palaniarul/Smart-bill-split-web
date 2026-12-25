@@ -40,10 +40,14 @@ import {
   type RecoveryBannerStatus,
 } from '../features/backup/RecoveryStatusBanner';
 import type { BalancesViewProps } from '../features/balances/BalancesView';
+import { CloudAccountPanel } from '../features/cloud/CloudAccountPanel';
+import type { SharedTripViewProps } from '../features/cloud/SharedTripView';
 import type { ExpensesViewProps } from '../features/expenses/ExpensesView';
 import type { ReportsViewProps } from '../features/reports/ReportsView';
 import type { SettlementsViewProps } from '../features/settlements/SettlementsView';
 import { TripsAndFriendsView } from '../features/trips/TripsAndFriendsView';
+import type { ManagerUserSummary } from '../data/firebase/authService';
+import type { Trip } from '../domain/entities/types';
 import { RouteErrorBoundary } from './RouteErrorBoundary';
 import { APP_ROUTES, resolveHashRoute, type RouteDefinition, type RouteKey } from './routes';
 import { evaluateSwUpdateSafety } from './swUpdateSafety';
@@ -54,6 +58,7 @@ export interface LazyRouteLoaders {
   readonly expenses: () => Promise<{ default: ComponentType<ExpensesViewProps> }>;
   readonly reports: () => Promise<{ default: ComponentType<ReportsViewProps> }>;
   readonly settlements: () => Promise<{ default: ComponentType<SettlementsViewProps> }>;
+  readonly sharedTrip: () => Promise<{ default: ComponentType<SharedTripViewProps> }>;
 }
 
 const DEFAULT_LAZY_LOADERS: LazyRouteLoaders = {
@@ -68,6 +73,10 @@ const DEFAULT_LAZY_LOADERS: LazyRouteLoaders = {
     import('../features/settlements/SettlementsView').then((mod) => ({
       default: mod.SettlementsView,
     })),
+  sharedTrip: () =>
+    import('../features/cloud/SharedTripView').then((mod) => ({
+      default: mod.SharedTripView,
+    })),
 };
 
 interface LazyRouteComponents {
@@ -76,6 +85,7 @@ interface LazyRouteComponents {
   expenses: LazyExoticComponent<ComponentType<ExpensesViewProps>>;
   reports: LazyExoticComponent<ComponentType<ReportsViewProps>>;
   settlements: LazyExoticComponent<ComponentType<SettlementsViewProps>>;
+  sharedTrip: LazyExoticComponent<ComponentType<SharedTripViewProps>>;
 }
 
 function buildLazyComponents(loaders: LazyRouteLoaders): LazyRouteComponents {
@@ -85,6 +95,7 @@ function buildLazyComponents(loaders: LazyRouteLoaders): LazyRouteComponents {
     expenses: lazy(loaders.expenses),
     reports: lazy(loaders.reports),
     settlements: lazy(loaders.settlements),
+    sharedTrip: lazy(loaders.sharedTrip),
   };
 }
 
@@ -111,6 +122,9 @@ export interface AppShellProps {
   readonly onApplySwUpdate?: () => void;
   readonly onSwReloadSafetyChange?: (canReload: boolean) => void;
   readonly lazyLoaders?: Partial<LazyRouteLoaders>;
+  readonly cloudUser?: ManagerUserSummary | null;
+  readonly onCloudUserChange?: (user: ManagerUserSummary | null) => void;
+  readonly onOpenShareDialog?: (trip: Trip) => void;
 }
 
 type DbStatus =
@@ -132,6 +146,9 @@ export function AppShell({
   onApplySwUpdate,
   onSwReloadSafetyChange,
   lazyLoaders,
+  cloudUser = null,
+  onCloudUserChange,
+  onOpenShareDialog,
 }: AppShellProps): ReactNode {
   const [hash, setHash] = useState<string>(() => initialHash ?? window.location.hash);
   const [dbStatus, setDbStatus] = useState<DbStatus>({ state: 'loading' });
@@ -322,6 +339,33 @@ export function AppShell({
     }
   };
 
+  if (resolved.kind === 'shared_trip') {
+    return (
+      <RouteErrorBoundary
+        routeKey="shared_trip"
+        routeLabel="Shared Trip View"
+        onRetry={() => {
+          lazyComponentsRef.current = buildLazyComponents(mergedLoadersRef.current);
+          setLazyRetryVersion((v) => v + 1);
+        }}
+        onReload={() => window.location.reload()}
+      >
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-slate-50 px-4 py-12 text-center text-sm text-slate-600">
+              Loading shared trip…
+            </div>
+          }
+        >
+          <LazyComponents.sharedTrip
+            shareToken={resolved.shareToken}
+            onOpenAppHome={() => navigateHash('#/trips')}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 md:flex-row">
       {/* Desktop navigation rail */}
@@ -483,6 +527,7 @@ export function AppShell({
                   subView={resolved.subView ?? { kind: 'trips' }}
                   onNavigateHash={navigateHash}
                   onDataChanged={refreshHealthSnapshot}
+                  onOpenShareDialog={onOpenShareDialog}
                 />
               ) : resolved.route.key === 'expenses' &&
                 tripRepository &&
@@ -657,6 +702,10 @@ export function AppShell({
                     </p>
                   )}
                 </section>
+              )}
+
+              {resolved.route.key === 'trips' && onCloudUserChange && (
+                <CloudAccountPanel user={cloudUser} onUserChange={onCloudUserChange} />
               )}
 
               {resolved.route.key === 'trips' && (

@@ -5,7 +5,7 @@ import type { RouteKey } from './routes';
 export const MAX_ROUTE_RETRIES = 2;
 
 export interface RouteErrorBoundaryProps {
-  readonly routeKey: RouteKey;
+  readonly routeKey: RouteKey | 'shared_trip';
   readonly routeLabel: string;
   readonly children: ReactNode;
   readonly onRetry?: () => void;

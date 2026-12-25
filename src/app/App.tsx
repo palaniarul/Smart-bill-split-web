@@ -27,8 +27,16 @@ import {
   RecoveryMetadataUnavailableError,
   STALE_TAB_SESSION_MESSAGE,
 } from '../domain/backup/recoveryTypes';
+import { pauseAllCloudSyncLinks } from '../data/cloud/cloudSyncSchema';
+import {
+  subscribeToAuthState,
+  type ManagerUserSummary,
+} from '../data/firebase/authService';
+import { testFirestoreConnection } from '../data/firebase/firebaseApp';
+import type { Trip } from '../domain/entities/types';
 import type { BackupUiService } from '../features/backup/BackupView';
 import type { RecoveryBannerStatus } from '../features/backup/RecoveryStatusBanner';
+import { ShareTripDialog } from '../features/cloud/ShareTripDialog';
 import { AppShell } from './AppShell';
 import { ErrorBoundary } from './ErrorBoundary';
 
@@ -89,8 +97,14 @@ const defaultBackupService: BackupUiService = {
     };
   },
   prepareImportFromFile: (file) => prepareBackupImportFromFile(file),
-  executeRestore: (plan, options) =>
-    executeFullReplacementRestore(defaultDb, defaultCoordinator, plan, options),
+  executeRestore: async (plan, options) => {
+    const result = await executeFullReplacementRestore(defaultDb, defaultCoordinator, plan, options);
+    // Prevent restored older backup from silently overwriting live cloud trips.
+    await pauseAllCloudSyncLinks(
+      'Paused after full-replacement backup restore. Review before syncing to cloud.',
+    ).catch(() => {});
+    return result;
+  },
   replayRecovery: (options) => replayRecoverySnapshot(defaultDb, defaultCoordinator, options),
   reloadApp: () => {
     window.location.reload();
@@ -193,10 +207,21 @@ function useServiceWorkerUpdate(isReloadSafeRef: { readonly current: boolean }):
 
 export function App(): ReactNode {
   const isReloadSafeRef = useRef(true);
+  const [cloudUser, setCloudUser] = useState<ManagerUserSummary | null>(null);
+  const [shareTripTarget, setShareTripTarget] = useState<Trip | null>(null);
+
   const handleSwReloadSafetyChange = useCallback((canReload: boolean): void => {
     isReloadSafeRef.current = canReload;
   }, []);
   const swUpdate = useServiceWorkerUpdate(isReloadSafeRef);
+
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsubscribe = subscribeToAuthState((snapshot) => {
+      setCloudUser(snapshot.user);
+    });
+    return unsubscribe;
+  }, []);
 
   return (
     <ErrorBoundary>
@@ -212,7 +237,20 @@ export function App(): ReactNode {
         swUpdateAvailable={swUpdate.updateAvailable}
         onApplySwUpdate={swUpdate.applyUpdate}
         onSwReloadSafetyChange={handleSwReloadSafetyChange}
+        cloudUser={cloudUser}
+        onCloudUserChange={setCloudUser}
+        onOpenShareDialog={(trip) => setShareTripTarget(trip)}
       />
+      {shareTripTarget && (
+        <ShareTripDialog
+          open={shareTripTarget !== null}
+          trip={shareTripTarget}
+          localDb={defaultDb}
+          user={cloudUser}
+          onUserSignedIn={(signedIn) => setCloudUser(signedIn)}
+          onClose={() => setShareTripTarget(null)}
+        />
+      )}
     </ErrorBoundary>
   );
 }

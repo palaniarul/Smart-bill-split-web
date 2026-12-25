@@ -1,0 +1,221 @@
+{
+  "entities": {
+    "ManagerProfile": {
+      "title": "ManagerProfile",
+      "description": "Minimal private profile metadata for the authenticated trip manager. Contains no email or phone PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "cloudCreatedAt": { "type": "string", "format": "date-time" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "cloudCreatedAt", "cloudUpdatedAt"]
+    },
+    "FriendRecord": {
+      "title": "FriendRecord",
+      "description": "Manager-private global friend identity mirrored from Dexie friends store.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "managerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "paymentHandle": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "archivedAt": { "type": "string", "maxLength": 40 },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "managerUid", "displayName", "paymentHandle", "createdAt", "updatedAt", "archivedAt", "cloudUpdatedAt"]
+    },
+    "CategoryRecord": {
+      "title": "CategoryRecord",
+      "description": "Manager-private expense category mirrored from Dexie categories store.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "managerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "iconKey": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "sortOrder": { "type": "integer" },
+        "isDefault": { "type": "boolean" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "managerUid", "name", "iconKey", "sortOrder", "isDefault", "cloudUpdatedAt"]
+    },
+    "ManagerTrip": {
+      "title": "ManagerTrip",
+      "description": "Manager-owned cloud mirror of a Trip with optimistic syncRevision and optional activeShareToken.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "managerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "currencyCode": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "currencyExponent": { "type": "integer" },
+        "startDate": { "type": "string", "maxLength": 10 },
+        "endDate": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "archivedAt": { "type": "string", "maxLength": 40 },
+        "syncRevision": { "type": "integer" },
+        "lastMutationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "activeShareToken": { "type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9_-]{32,64}$" },
+        "cloudCreatedAt": { "type": "string", "format": "date-time" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "managerUid", "name", "description", "currencyCode", "currencyExponent", "startDate", "endDate", "createdAt", "updatedAt", "archivedAt", "syncRevision", "lastMutationId", "activeShareToken", "cloudCreatedAt", "cloudUpdatedAt"]
+    },
+    "TripFriendLink": {
+      "title": "TripFriendLink",
+      "description": "Manager-private trip-to-friend association mirrored from Dexie tripFriends.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "managerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "friendId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "archivedAt": { "type": "string", "maxLength": 40 },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "managerUid", "tripId", "friendId", "createdAt", "updatedAt", "archivedAt", "cloudUpdatedAt"]
+    },
+    "CloudExpense": {
+      "title": "CloudExpense",
+      "description": "Expense with embedded bounded participants list for atomic updates and single-read efficiency. Strict integer minor units.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "managerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "totalAmountMinor": { "type": "integer" },
+        "currencyCode": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "payerFriendId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "expenseDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "splitMethod": { "type": "string", "enum": ["EQUAL", "CUSTOM"] },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "participants": { "type": "array" },
+        "syncRevision": { "type": "integer" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "managerUid", "tripId", "description", "totalAmountMinor", "currencyCode", "payerFriendId", "expenseDate", "splitMethod", "categoryId", "notes", "createdAt", "updatedAt", "deletedAt", "participants", "syncRevision", "cloudUpdatedAt"]
+    },
+    "CloudSettlement": {
+      "title": "CloudSettlement",
+      "description": "Recorded settlement payment mirrored in strict integer minor units.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "managerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromFriendId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toFriendId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "amountMinor": { "type": "integer" },
+        "currencyCode": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "settlementDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "paymentMethod": { "type": "string", "enum": ["UPI", "CASH", "BANK_TRANSFER", "CARD", "OTHER"] },
+        "reference": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["RECORDED"] },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "syncRevision": { "type": "integer" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "managerUid", "tripId", "fromFriendId", "toFriendId", "amountMinor", "currencyCode", "settlementDate", "paymentMethod", "reference", "notes", "status", "createdAt", "updatedAt", "deletedAt", "syncRevision", "cloudUpdatedAt"]
+    },
+    "ShareLinkRecord": {
+      "title": "ShareLinkRecord",
+      "description": "Manager-private reverse index of generated sharing tokens for listing, rotating, and revoking without exposing /sharedTrips list.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "minLength": 32, "maxLength": 64, "pattern": "^[A-Za-z0-9_-]{32,64}$" },
+        "managerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" },
+        "includePaymentHandles": { "type": "boolean" },
+        "label": { "type": "string", "maxLength": 80 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "cloudCreatedAt": { "type": "string", "format": "date-time" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["token", "managerUid", "tripId", "active", "includePaymentHandles", "label", "expiresAt", "revokedAt", "cloudCreatedAt", "cloudUpdatedAt"]
+    },
+    "SharedTrip": {
+      "title": "SharedTrip",
+      "description": "Public read-only capability-token trip projection. Unenumerable (list forbidden). Contains zero manager email/phone PII.",
+      "type": "object",
+      "properties": {
+        "managerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tripId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" },
+        "includePaymentHandles": { "type": "boolean" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "trip": { "type": "object" },
+        "friends": { "type": "array" },
+        "tripFriendLinks": { "type": "array" },
+        "categories": { "type": "array" },
+        "syncRevision": { "type": "integer" },
+        "cloudCreatedAt": { "type": "string", "format": "date-time" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["managerUid", "tripId", "active", "includePaymentHandles", "expiresAt", "trip", "friends", "tripFriendLinks", "categories", "syncRevision", "cloudCreatedAt", "cloudUpdatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{managerUid}/profile/{profileId}": {
+      "schema": { "$ref": "#/entities/ManagerProfile" },
+      "description": "Manager-private profile metadata."
+    },
+    "/users/{managerUid}/friends/{friendId}": {
+      "schema": { "$ref": "#/entities/FriendRecord" },
+      "description": "Manager-private global friend directory."
+    },
+    "/users/{managerUid}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/CategoryRecord" },
+      "description": "Manager-private category definitions."
+    },
+    "/users/{managerUid}/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/ManagerTrip" },
+      "description": "Manager-owned canonical cloud trip document."
+    },
+    "/users/{managerUid}/trips/{tripId}/tripFriends/{linkId}": {
+      "schema": { "$ref": "#/entities/TripFriendLink" },
+      "description": "Manager-owned trip-to-friend memberships."
+    },
+    "/users/{managerUid}/trips/{tripId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/CloudExpense" },
+      "description": "Manager-owned trip expenses with embedded participants."
+    },
+    "/users/{managerUid}/trips/{tripId}/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/CloudSettlement" },
+      "description": "Manager-owned trip settlements."
+    },
+    "/users/{managerUid}/shareLinks/{tokenId}": {
+      "schema": { "$ref": "#/entities/ShareLinkRecord" },
+      "description": "Manager-private reverse index of issued share tokens."
+    },
+    "/sharedTrips/{shareToken}": {
+      "schema": { "$ref": "#/entities/SharedTrip" },
+      "description": "Capability-token read-only trip snapshot. List forbidden; get requires active == true and not expired."
+    },
+    "/sharedTrips/{shareToken}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/CloudExpense" },
+      "description": "Read-only projected expenses for a shared trip; gated by parent /sharedTrips/{shareToken}."
+    },
+    "/sharedTrips/{shareToken}/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/CloudSettlement" },
+      "description": "Read-only projected settlements for a shared trip; gated by parent /sharedTrips/{shareToken}."
+    }
+  }
+}

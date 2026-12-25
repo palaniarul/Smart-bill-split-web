@@ -18,6 +18,7 @@ export interface TripsAndFriendsViewProps {
   readonly subView: TripsSubView;
   readonly onNavigateHash: (hash: string) => void;
   readonly onDataChanged: () => void;
+  readonly onOpenShareDialog?: (trip: Trip) => void;
 }
 
 interface StatusBanner {
@@ -31,6 +32,7 @@ export function TripsAndFriendsView({
   subView,
   onNavigateHash,
   onDataChanged,
+  onOpenShareDialog,
 }: TripsAndFriendsViewProps): ReactNode {
   const [trips, setTrips] = useState<readonly Trip[]>([]);
   const [friends, setFriends] = useState<readonly Friend[]>([]);
@@ -291,6 +293,7 @@ export function TripsAndFriendsView({
             onOpenExpenses={(tripId) =>
               onNavigateHash(`#/expenses/trip/${encodeURIComponent(tripId)}`)
             }
+            onOpenShareDialog={onOpenShareDialog}
           />
         ) : (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">

@@ -96,6 +96,7 @@ export type ResolvedRoute =
       readonly settlementsSubView?: SettlementsSubView;
       readonly reportsSubView?: ReportsSubView;
     }
+  | { readonly kind: 'shared_trip'; readonly shareToken: string }
   | { readonly kind: 'not_found'; readonly rawHash: string };
 
 function safeDecodeParam(value: string): string | null {
@@ -117,6 +118,14 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   const balancesRoute = APP_ROUTES[2];
   const settlementsRoute = APP_ROUTES[3];
   const reportsRoute = APP_ROUTES[4];
+
+  if (normalized.startsWith('#/share/')) {
+    const shareToken = safeDecodeParam(normalized.slice('#/share/'.length));
+    if (shareToken) {
+      return { kind: 'shared_trip', shareToken };
+    }
+    return { kind: 'not_found', rawHash: normalized };
+  }
 
   if (normalized === '' || normalized === '#' || normalized === '#/') {
     if (defaultRoute) {

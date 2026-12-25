@@ -1,0 +1,686 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1 / Global Safety Net: Default-deny catch-all.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Primitives & Hardened Validation Helpers
+    // -----------------------------------------------------------------------
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(managerUid) {
+      return isVerifiedUser() && request.auth.uid == managerUid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShareToken(token) {
+      return token is string && token.size() >= 32 && token.size() <= 64 && token.matches('^[A-Za-z0-9_\\-]+$');
+    }
+
+    function isValidCurrency(code) {
+      return code is string && code.size() == 3 && code.matches('^[A-Z]{3}$');
+    }
+
+    function isValidLocalDate(value) {
+      return value is string && value.size() == 10 && value.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidOptionalString(value, maxLen) {
+      return value == null || (value is string && value.size() <= maxLen);
+    }
+
+    function isValidOptionalTimestamp(value) {
+      return value == null || value is timestamp;
+    }
+
+    function isValidOptionalLocalDate(value) {
+      return value == null || isValidLocalDate(value);
+    }
+
+    function isValidMinorAmount(value) {
+      return value is int && value >= 1 && value <= 99999999999;
+    }
+
+    function isValidCurrencyExponent(value) {
+      return value is int && (value == 0 || value == 2 || value == 3 || value == 4);
+    }
+
+    function isValidSyncRevision(value) {
+      return value is int && value >= 1 && value <= 9007199254740991;
+    }
+
+    function isValidParticipantItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'friendId', 'shareAmountMinor'])
+        && item.keys().hasOnly(['id', 'friendId', 'shareAmountMinor'])
+        && isValidId(item.id)
+        && isValidId(item.friendId)
+        && isValidMinorAmount(item.shareAmountMinor);
+    }
+
+    function isValidSharedFriendItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'displayName', 'archivedAt', 'paymentHandle'])
+        && item.keys().hasOnly(['id', 'displayName', 'archivedAt', 'paymentHandle'])
+        && isValidId(item.id)
+        && item.displayName is string && item.displayName.size() >= 1 && item.displayName.size() <= 80
+        && isValidOptionalString(item.archivedAt, 40)
+        && isValidOptionalString(item.paymentHandle, 120);
+    }
+
+    function isValidSharedTripFriendLinkItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'friendId', 'archivedAt'])
+        && item.keys().hasOnly(['id', 'friendId', 'archivedAt'])
+        && isValidId(item.id)
+        && isValidId(item.friendId)
+        && isValidOptionalString(item.archivedAt, 40);
+    }
+
+    function isValidSharedCategoryItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'name', 'iconKey', 'sortOrder', 'isDefault'])
+        && item.keys().hasOnly(['id', 'name', 'iconKey', 'sortOrder', 'isDefault'])
+        && isValidId(item.id)
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 80
+        && item.iconKey is string && item.iconKey.size() >= 1 && item.iconKey.size() <= 60
+        && item.sortOrder is int && item.sortOrder >= 0 && item.sortOrder <= 10000
+        && item.isDefault is bool;
+    }
+
+    function isValidPublicTripMap(trip) {
+      return trip is map
+        && trip.keys().hasAll(['id', 'name', 'description', 'currencyCode', 'currencyExponent', 'startDate', 'endDate', 'createdAt', 'updatedAt', 'archivedAt'])
+        && trip.keys().hasOnly(['id', 'name', 'description', 'currencyCode', 'currencyExponent', 'startDate', 'endDate', 'createdAt', 'updatedAt', 'archivedAt'])
+        && isValidId(trip.id)
+        && trip.name is string && trip.name.size() >= 1 && trip.name.size() <= 120
+        && isValidOptionalString(trip.description, 500)
+        && isValidCurrency(trip.currencyCode)
+        && isValidCurrencyExponent(trip.currencyExponent)
+        && isValidOptionalLocalDate(trip.startDate)
+        && isValidOptionalLocalDate(trip.endDate)
+        && trip.createdAt is string && trip.createdAt.size() <= 40
+        && trip.updatedAt is string && trip.updatedAt.size() <= 40
+        && isValidOptionalString(trip.archivedAt, 40);
+    }
+
+    // -----------------------------------------------------------------------
+    // Entity Validation Blueprints (called on BOTH create & update)
+    // -----------------------------------------------------------------------
+
+    function isValidManagerProfile(data, managerUid) {
+      return data.keys().hasAll(['uid', 'displayName', 'cloudCreatedAt', 'cloudUpdatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'cloudCreatedAt', 'cloudUpdatedAt'])
+        && data.uid == managerUid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.cloudCreatedAt is timestamp
+        && data.cloudUpdatedAt is timestamp;
+    }
+
+    function isValidFriend(data, managerUid, friendId) {
+      return data.keys().hasAll(['id', 'managerUid', 'displayName', 'paymentHandle', 'createdAt', 'updatedAt', 'archivedAt', 'cloudUpdatedAt'])
+        && data.keys().hasOnly(['id', 'managerUid', 'displayName', 'paymentHandle', 'createdAt', 'updatedAt', 'archivedAt', 'cloudUpdatedAt'])
+        && data.id == friendId
+        && data.managerUid == managerUid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isValidOptionalString(data.paymentHandle, 120)
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40
+        && isValidOptionalString(data.archivedAt, 40)
+        && data.cloudUpdatedAt is timestamp;
+    }
+
+    function isValidCategory(data, managerUid, categoryId) {
+      return data.keys().hasAll(['id', 'managerUid', 'name', 'iconKey', 'sortOrder', 'isDefault', 'cloudUpdatedAt'])
+        && data.keys().hasOnly(['id', 'managerUid', 'name', 'iconKey', 'sortOrder', 'isDefault', 'cloudUpdatedAt'])
+        && data.id == categoryId
+        && data.managerUid == managerUid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 60
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000
+        && data.isDefault is bool
+        && data.cloudUpdatedAt is timestamp;
+    }
+
+    function isValidManagerTrip(data, managerUid, tripId) {
+      return data.keys().hasAll([
+          'id', 'managerUid', 'name', 'description', 'currencyCode', 'currencyExponent',
+          'startDate', 'endDate', 'createdAt', 'updatedAt', 'archivedAt',
+          'syncRevision', 'lastMutationId', 'activeShareToken', 'cloudCreatedAt', 'cloudUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'managerUid', 'name', 'description', 'currencyCode', 'currencyExponent',
+          'startDate', 'endDate', 'createdAt', 'updatedAt', 'archivedAt',
+          'syncRevision', 'lastMutationId', 'activeShareToken', 'cloudCreatedAt', 'cloudUpdatedAt'
+        ])
+        && data.id == tripId
+        && data.managerUid == managerUid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidOptionalString(data.description, 500)
+        && isValidCurrency(data.currencyCode)
+        && isValidCurrencyExponent(data.currencyExponent)
+        && isValidOptionalLocalDate(data.startDate)
+        && isValidOptionalLocalDate(data.endDate)
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40
+        && isValidOptionalString(data.archivedAt, 40)
+        && isValidSyncRevision(data.syncRevision)
+        && isValidId(data.lastMutationId)
+        && (data.activeShareToken == null || isValidShareToken(data.activeShareToken))
+        && data.cloudCreatedAt is timestamp
+        && data.cloudUpdatedAt is timestamp;
+    }
+
+    function isValidTripFriendLink(data, managerUid, tripId, linkId) {
+      return data.keys().hasAll(['id', 'managerUid', 'tripId', 'friendId', 'createdAt', 'updatedAt', 'archivedAt', 'cloudUpdatedAt'])
+        && data.keys().hasOnly(['id', 'managerUid', 'tripId', 'friendId', 'createdAt', 'updatedAt', 'archivedAt', 'cloudUpdatedAt'])
+        && data.id == linkId
+        && data.managerUid == managerUid
+        && data.tripId == tripId
+        && isValidId(data.friendId)
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40
+        && isValidOptionalString(data.archivedAt, 40)
+        && data.cloudUpdatedAt is timestamp;
+    }
+
+    function isValidCloudExpense(data, managerUid, tripId, expenseId) {
+      return data.keys().hasAll([
+          'id', 'managerUid', 'tripId', 'description', 'totalAmountMinor', 'currencyCode',
+          'payerFriendId', 'expenseDate', 'splitMethod', 'categoryId', 'notes',
+          'createdAt', 'updatedAt', 'deletedAt', 'participants', 'syncRevision', 'cloudUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'managerUid', 'tripId', 'description', 'totalAmountMinor', 'currencyCode',
+          'payerFriendId', 'expenseDate', 'splitMethod', 'categoryId', 'notes',
+          'createdAt', 'updatedAt', 'deletedAt', 'participants', 'syncRevision', 'cloudUpdatedAt'
+        ])
+        && data.id == expenseId
+        && data.managerUid == managerUid
+        && data.tripId == tripId
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 160
+        && isValidMinorAmount(data.totalAmountMinor)
+        && isValidCurrency(data.currencyCode)
+        && isValidId(data.payerFriendId)
+        && isValidLocalDate(data.expenseDate)
+        && (data.splitMethod == 'EQUAL' || data.splitMethod == 'CUSTOM')
+        && (data.categoryId == null || isValidId(data.categoryId))
+        && isValidOptionalString(data.notes, 500)
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40
+        && isValidOptionalString(data.deletedAt, 40)
+        && data.participants is list
+        && data.participants.size() >= 1 && data.participants.size() <= 100
+        && isValidParticipantItem(data.participants[0])
+        && isValidSyncRevision(data.syncRevision)
+        && data.cloudUpdatedAt is timestamp;
+    }
+
+    function isValidCloudSettlement(data, managerUid, tripId, settlementId) {
+      return data.keys().hasAll([
+          'id', 'managerUid', 'tripId', 'fromFriendId', 'toFriendId', 'amountMinor',
+          'currencyCode', 'settlementDate', 'paymentMethod', 'reference', 'notes',
+          'status', 'createdAt', 'updatedAt', 'deletedAt', 'syncRevision', 'cloudUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'managerUid', 'tripId', 'fromFriendId', 'toFriendId', 'amountMinor',
+          'currencyCode', 'settlementDate', 'paymentMethod', 'reference', 'notes',
+          'status', 'createdAt', 'updatedAt', 'deletedAt', 'syncRevision', 'cloudUpdatedAt'
+        ])
+        && data.id == settlementId
+        && data.managerUid == managerUid
+        && data.tripId == tripId
+        && isValidId(data.fromFriendId)
+        && isValidId(data.toFriendId)
+        && data.fromFriendId != data.toFriendId
+        && isValidMinorAmount(data.amountMinor)
+        && isValidCurrency(data.currencyCode)
+        && isValidLocalDate(data.settlementDate)
+        && (data.paymentMethod == null || data.paymentMethod in ['UPI', 'CASH', 'BANK_TRANSFER', 'CARD', 'OTHER'])
+        && isValidOptionalString(data.reference, 80)
+        && isValidOptionalString(data.notes, 500)
+        && data.status == 'RECORDED'
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40
+        && isValidOptionalString(data.deletedAt, 40)
+        && isValidSyncRevision(data.syncRevision)
+        && data.cloudUpdatedAt is timestamp;
+    }
+
+    function isValidShareLinkRecord(data, managerUid, tokenId) {
+      return data.keys().hasAll([
+          'token', 'managerUid', 'tripId', 'active', 'includePaymentHandles',
+          'label', 'expiresAt', 'revokedAt', 'cloudCreatedAt', 'cloudUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'token', 'managerUid', 'tripId', 'active', 'includePaymentHandles',
+          'label', 'expiresAt', 'revokedAt', 'cloudCreatedAt', 'cloudUpdatedAt'
+        ])
+        && data.token == tokenId
+        && isValidShareToken(data.token)
+        && data.managerUid == managerUid
+        && isValidId(data.tripId)
+        && data.active is bool
+        && data.includePaymentHandles is bool
+        && isValidOptionalString(data.label, 80)
+        && isValidOptionalTimestamp(data.expiresAt)
+        && isValidOptionalTimestamp(data.revokedAt)
+        && data.cloudCreatedAt is timestamp
+        && data.cloudUpdatedAt is timestamp;
+    }
+
+    function isValidSharedTrip(data) {
+      return data.keys().hasAll([
+          'managerUid', 'tripId', 'active', 'includePaymentHandles', 'expiresAt',
+          'trip', 'friends', 'tripFriendLinks', 'categories',
+          'syncRevision', 'cloudCreatedAt', 'cloudUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'managerUid', 'tripId', 'active', 'includePaymentHandles', 'expiresAt',
+          'trip', 'friends', 'tripFriendLinks', 'categories',
+          'syncRevision', 'cloudCreatedAt', 'cloudUpdatedAt'
+        ])
+        && isValidId(data.managerUid)
+        && isValidId(data.tripId)
+        && data.active is bool
+        && data.includePaymentHandles is bool
+        && isValidOptionalTimestamp(data.expiresAt)
+        && isValidPublicTripMap(data.trip)
+        && data.trip.id == data.tripId
+        && data.friends is list && data.friends.size() <= 250
+        && (data.friends.size() == 0 || isValidSharedFriendItem(data.friends[0]))
+        && data.tripFriendLinks is list && data.tripFriendLinks.size() <= 250
+        && (data.tripFriendLinks.size() == 0 || isValidSharedTripFriendLinkItem(data.tripFriendLinks[0]))
+        && data.categories is list && data.categories.size() <= 100
+        && (data.categories.size() == 0 || isValidSharedCategoryItem(data.categories[0]))
+        && isValidSyncRevision(data.syncRevision)
+        && data.cloudCreatedAt is timestamp
+        && data.cloudUpdatedAt is timestamp;
+    }
+
+    function isSharedTripReadable(data) {
+      return data.active == true
+        && (data.expiresAt == null || data.expiresAt > request.time);
+    }
+
+    function sharedTripDoc(shareToken) {
+      return get(/databases/$(database)/documents/sharedTrips/$(shareToken));
+    }
+
+    // -----------------------------------------------------------------------
+    // Manager-Private Tree (/users/{managerUid}/...)
+    // Strictly owner-only read & write; zero public access.
+    // -----------------------------------------------------------------------
+
+    match /users/{managerUid}/profile/{profileId} {
+      allow get: if isOwner(managerUid) && isValidId(profileId);
+      allow list: if isOwner(managerUid);
+      allow create: if isOwner(managerUid)
+        && isValidId(profileId)
+        && profileId == 'main'
+        && isValidManagerProfile(incoming(), managerUid)
+        && incoming().cloudCreatedAt == request.time
+        && incoming().cloudUpdatedAt == request.time;
+      allow update: if isOwner(managerUid)
+        && isValidId(profileId)
+        && isValidManagerProfile(incoming(), managerUid)
+        && incoming().uid == existing().uid
+        && incoming().cloudCreatedAt == existing().cloudCreatedAt
+        && incoming().cloudUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'cloudUpdatedAt']);
+      allow delete: if isOwner(managerUid) && isValidId(profileId);
+    }
+
+    match /users/{managerUid}/friends/{friendId} {
+      allow get: if isOwner(managerUid) && isValidId(friendId);
+      allow list: if isOwner(managerUid) && resource.data.managerUid == request.auth.uid;
+      allow create: if isOwner(managerUid)
+        && isValidId(friendId)
+        && isValidFriend(incoming(), managerUid, friendId)
+        && incoming().cloudUpdatedAt == request.time;
+      allow update: if isOwner(managerUid)
+        && isValidId(friendId)
+        && isValidFriend(incoming(), managerUid, friendId)
+        && incoming().id == existing().id
+        && incoming().managerUid == existing().managerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().cloudUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'paymentHandle', 'updatedAt', 'archivedAt', 'cloudUpdatedAt']);
+      allow delete: if isOwner(managerUid) && isValidId(friendId);
+    }
+
+    match /users/{managerUid}/categories/{categoryId} {
+      allow get: if isOwner(managerUid) && isValidId(categoryId);
+      allow list: if isOwner(managerUid) && resource.data.managerUid == request.auth.uid;
+      allow create: if isOwner(managerUid)
+        && isValidId(categoryId)
+        && isValidCategory(incoming(), managerUid, categoryId)
+        && incoming().cloudUpdatedAt == request.time;
+      allow update: if isOwner(managerUid)
+        && isValidId(categoryId)
+        && isValidCategory(incoming(), managerUid, categoryId)
+        && incoming().id == existing().id
+        && incoming().managerUid == existing().managerUid
+        && incoming().cloudUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'iconKey', 'sortOrder', 'isDefault', 'cloudUpdatedAt']);
+      allow delete: if isOwner(managerUid) && isValidId(categoryId);
+    }
+
+    match /users/{managerUid}/trips/{tripId} {
+      allow get: if isOwner(managerUid) && isValidId(tripId);
+      allow list: if isOwner(managerUid) && resource.data.managerUid == request.auth.uid;
+      allow create: if isOwner(managerUid)
+        && isValidId(tripId)
+        && isValidManagerTrip(incoming(), managerUid, tripId)
+        && incoming().cloudCreatedAt == request.time
+        && incoming().cloudUpdatedAt == request.time;
+      allow update: if isOwner(managerUid)
+        && isValidId(tripId)
+        && isValidManagerTrip(incoming(), managerUid, tripId)
+        && incoming().id == existing().id
+        && incoming().managerUid == existing().managerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().cloudCreatedAt == existing().cloudCreatedAt
+        && incoming().cloudUpdatedAt == request.time
+        && incoming().syncRevision >= existing().syncRevision
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'currencyCode', 'currencyExponent',
+            'startDate', 'endDate', 'updatedAt', 'archivedAt',
+            'syncRevision', 'lastMutationId', 'cloudUpdatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'activeShareToken', 'syncRevision', 'lastMutationId', 'cloudUpdatedAt'
+          ])
+        );
+      allow delete: if isOwner(managerUid) && isValidId(tripId);
+
+      match /tripFriends/{linkId} {
+        allow get: if isOwner(managerUid) && isValidId(tripId) && isValidId(linkId);
+        allow list: if isOwner(managerUid) && isValidId(tripId) && resource.data.managerUid == request.auth.uid;
+        allow create: if isOwner(managerUid)
+          && isValidId(tripId)
+          && isValidId(linkId)
+          && isValidTripFriendLink(incoming(), managerUid, tripId, linkId)
+          && incoming().cloudUpdatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(managerUid)/trips/$(tripId));
+        allow update: if isOwner(managerUid)
+          && isValidId(tripId)
+          && isValidId(linkId)
+          && isValidTripFriendLink(incoming(), managerUid, tripId, linkId)
+          && incoming().id == existing().id
+          && incoming().managerUid == existing().managerUid
+          && incoming().tripId == existing().tripId
+          && incoming().friendId == existing().friendId
+          && incoming().createdAt == existing().createdAt
+          && incoming().cloudUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt', 'archivedAt', 'cloudUpdatedAt']);
+        allow delete: if isOwner(managerUid) && isValidId(tripId) && isValidId(linkId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isOwner(managerUid) && isValidId(tripId) && isValidId(expenseId);
+        allow list: if isOwner(managerUid) && isValidId(tripId) && resource.data.managerUid == request.auth.uid;
+        allow create: if isOwner(managerUid)
+          && isValidId(tripId)
+          && isValidId(expenseId)
+          && isValidCloudExpense(incoming(), managerUid, tripId, expenseId)
+          && incoming().cloudUpdatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(managerUid)/trips/$(tripId));
+        allow update: if isOwner(managerUid)
+          && isValidId(tripId)
+          && isValidId(expenseId)
+          && isValidCloudExpense(incoming(), managerUid, tripId, expenseId)
+          && incoming().id == existing().id
+          && incoming().managerUid == existing().managerUid
+          && incoming().tripId == existing().tripId
+          && incoming().createdAt == existing().createdAt
+          && incoming().cloudUpdatedAt == request.time
+          && incoming().syncRevision >= existing().syncRevision
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'description', 'totalAmountMinor', 'currencyCode', 'payerFriendId',
+            'expenseDate', 'splitMethod', 'categoryId', 'notes',
+            'updatedAt', 'deletedAt', 'participants', 'syncRevision', 'cloudUpdatedAt'
+          ]);
+        allow delete: if isOwner(managerUid) && isValidId(tripId) && isValidId(expenseId);
+      }
+
+      match /settlements/{settlementId} {
+        allow get: if isOwner(managerUid) && isValidId(tripId) && isValidId(settlementId);
+        allow list: if isOwner(managerUid) && isValidId(tripId) && resource.data.managerUid == request.auth.uid;
+        allow create: if isOwner(managerUid)
+          && isValidId(tripId)
+          && isValidId(settlementId)
+          && isValidCloudSettlement(incoming(), managerUid, tripId, settlementId)
+          && incoming().cloudUpdatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(managerUid)/trips/$(tripId));
+        allow update: if isOwner(managerUid)
+          && isValidId(tripId)
+          && isValidId(settlementId)
+          && isValidCloudSettlement(incoming(), managerUid, tripId, settlementId)
+          && incoming().id == existing().id
+          && incoming().managerUid == existing().managerUid
+          && incoming().tripId == existing().tripId
+          && incoming().createdAt == existing().createdAt
+          && incoming().cloudUpdatedAt == request.time
+          && incoming().syncRevision >= existing().syncRevision
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fromFriendId', 'toFriendId', 'amountMinor', 'currencyCode',
+            'settlementDate', 'paymentMethod', 'reference', 'notes',
+            'updatedAt', 'deletedAt', 'syncRevision', 'cloudUpdatedAt'
+          ]);
+        allow delete: if isOwner(managerUid) && isValidId(tripId) && isValidId(settlementId);
+      }
+    }
+
+    match /users/{managerUid}/shareLinks/{tokenId} {
+      allow get: if isOwner(managerUid) && isValidShareToken(tokenId);
+      allow list: if isOwner(managerUid) && resource.data.managerUid == request.auth.uid;
+      allow create: if isOwner(managerUid)
+        && isValidShareToken(tokenId)
+        && isValidShareLinkRecord(incoming(), managerUid, tokenId)
+        && incoming().active == true
+        && incoming().revokedAt == null
+        && incoming().cloudCreatedAt == request.time
+        && incoming().cloudUpdatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(managerUid)/trips/$(incoming().tripId));
+      allow update: if isOwner(managerUid)
+        && isValidShareToken(tokenId)
+        && isValidShareLinkRecord(incoming(), managerUid, tokenId)
+        && incoming().token == existing().token
+        && incoming().managerUid == existing().managerUid
+        && incoming().tripId == existing().tripId
+        && incoming().cloudCreatedAt == existing().cloudCreatedAt
+        && incoming().cloudUpdatedAt == request.time
+        // Revocation is terminal: a revoked share link cannot be reactivated.
+        && !(existing().active == false && incoming().active == true)
+        && (
+          (incoming().active == false && incoming().revokedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'revokedAt', 'cloudUpdatedAt']))
+          || incoming().diff(existing()).affectedKeys().hasOnly(['includePaymentHandles', 'label', 'expiresAt', 'cloudUpdatedAt'])
+        );
+      allow delete: if isOwner(managerUid) && isValidShareToken(tokenId);
+    }
+
+    function sharedTripExists(shareToken) {
+      return exists(/databases/$(database)/documents/sharedTrips/$(shareToken));
+    }
+
+    function sharedTripExistsAfter(shareToken) {
+      return existsAfter(/databases/$(database)/documents/sharedTrips/$(shareToken));
+    }
+
+    function sharedTripDocAfter(shareToken) {
+      return getAfter(/databases/$(database)/documents/sharedTrips/$(shareToken));
+    }
+
+    // -----------------------------------------------------------------------
+    // Capability-Token Shared Trip Tree (/sharedTrips/{shareToken}/...)
+    // Strictly READ-ONLY for friends with no login. Zero list/enumeration.
+    // -----------------------------------------------------------------------
+
+    match /sharedTrips/{shareToken} {
+      allow list: if false;
+
+      allow get: if isValidShareToken(shareToken)
+        && (
+          isSharedTripReadable(existing())
+          || (isVerifiedUser() && existing().managerUid == request.auth.uid)
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidShareToken(shareToken)
+        && isValidSharedTrip(incoming())
+        && incoming().managerUid == request.auth.uid
+        && incoming().active == true
+        && incoming().cloudCreatedAt == request.time
+        && incoming().cloudUpdatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/trips/$(incoming().tripId));
+
+      allow update: if isVerifiedUser()
+        && isValidShareToken(shareToken)
+        && isValidSharedTrip(incoming())
+        && existing().managerUid == request.auth.uid
+        && incoming().managerUid == existing().managerUid
+        && incoming().tripId == existing().tripId
+        && incoming().cloudCreatedAt == existing().cloudCreatedAt
+        && incoming().cloudUpdatedAt == request.time
+        && incoming().syncRevision >= existing().syncRevision
+        // Revocation is terminal: once active becomes false, token cannot be revived.
+        && !(existing().active == false && incoming().active == true)
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['active', 'cloudUpdatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'includePaymentHandles', 'expiresAt', 'trip', 'friends',
+            'tripFriendLinks', 'categories', 'syncRevision', 'cloudUpdatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidShareToken(shareToken)
+        && existing().managerUid == request.auth.uid;
+
+      match /expenses/{expenseId} {
+        allow get: if isValidShareToken(shareToken)
+          && isValidId(expenseId)
+          && sharedTripExists(shareToken)
+          && (
+            isSharedTripReadable(sharedTripDoc(shareToken).data)
+            || (isVerifiedUser() && sharedTripDoc(shareToken).data.managerUid == request.auth.uid)
+          );
+
+        allow list: if isValidShareToken(shareToken)
+          && sharedTripExists(shareToken)
+          && (
+            isSharedTripReadable(sharedTripDoc(shareToken).data)
+            || (isVerifiedUser() && sharedTripDoc(shareToken).data.managerUid == request.auth.uid)
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidShareToken(shareToken)
+          && isValidId(expenseId)
+          && isValidCloudExpense(incoming(), request.auth.uid, incoming().tripId, expenseId)
+          && incoming().cloudUpdatedAt == request.time
+          && sharedTripExistsAfter(shareToken)
+          && sharedTripDocAfter(shareToken).data.managerUid == request.auth.uid
+          && sharedTripDocAfter(shareToken).data.tripId == incoming().tripId;
+
+        allow update: if isVerifiedUser()
+          && isValidShareToken(shareToken)
+          && isValidId(expenseId)
+          && isValidCloudExpense(incoming(), request.auth.uid, existing().tripId, expenseId)
+          && existing().managerUid == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().managerUid == existing().managerUid
+          && incoming().tripId == existing().tripId
+          && incoming().createdAt == existing().createdAt
+          && incoming().cloudUpdatedAt == request.time
+          && incoming().syncRevision >= existing().syncRevision
+          && sharedTripExists(shareToken)
+          && sharedTripDoc(shareToken).data.managerUid == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'description', 'totalAmountMinor', 'currencyCode', 'payerFriendId',
+            'expenseDate', 'splitMethod', 'categoryId', 'notes',
+            'updatedAt', 'deletedAt', 'participants', 'syncRevision', 'cloudUpdatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidShareToken(shareToken)
+          && isValidId(expenseId)
+          && existing().managerUid == request.auth.uid;
+      }
+
+      match /settlements/{settlementId} {
+        allow get: if isValidShareToken(shareToken)
+          && isValidId(settlementId)
+          && sharedTripExists(shareToken)
+          && (
+            isSharedTripReadable(sharedTripDoc(shareToken).data)
+            || (isVerifiedUser() && sharedTripDoc(shareToken).data.managerUid == request.auth.uid)
+          );
+
+        allow list: if isValidShareToken(shareToken)
+          && sharedTripExists(shareToken)
+          && (
+            isSharedTripReadable(sharedTripDoc(shareToken).data)
+            || (isVerifiedUser() && sharedTripDoc(shareToken).data.managerUid == request.auth.uid)
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidShareToken(shareToken)
+          && isValidId(settlementId)
+          && isValidCloudSettlement(incoming(), request.auth.uid, incoming().tripId, settlementId)
+          && incoming().cloudUpdatedAt == request.time
+          && sharedTripExistsAfter(shareToken)
+          && sharedTripDocAfter(shareToken).data.managerUid == request.auth.uid
+          && sharedTripDocAfter(shareToken).data.tripId == incoming().tripId;
+
+        allow update: if isVerifiedUser()
+          && isValidShareToken(shareToken)
+          && isValidId(settlementId)
+          && isValidCloudSettlement(incoming(), request.auth.uid, existing().tripId, settlementId)
+          && existing().managerUid == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().managerUid == existing().managerUid
+          && incoming().tripId == existing().tripId
+          && incoming().createdAt == existing().createdAt
+          && incoming().cloudUpdatedAt == request.time
+          && incoming().syncRevision >= existing().syncRevision
+          && sharedTripExists(shareToken)
+          && sharedTripDoc(shareToken).data.managerUid == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fromFriendId', 'toFriendId', 'amountMinor', 'currencyCode',
+            'settlementDate', 'paymentMethod', 'reference', 'notes',
+            'updatedAt', 'deletedAt', 'syncRevision', 'cloudUpdatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidShareToken(shareToken)
+          && isValidId(settlementId)
+          && existing().managerUid == request.auth.uid;
+      }
+    }
+  }
+}

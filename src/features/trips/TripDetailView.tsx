@@ -7,6 +7,7 @@ import {
   Pencil,
   Receipt,
   RotateCcw,
+  Share2,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ export interface TripDetailViewProps {
   readonly onArchiveFriend: (friendId: string) => Promise<void>;
   readonly onRestoreFriend: (friendId: string) => Promise<void>;
   readonly onOpenExpenses?: (tripId: string) => void;
+  readonly onOpenShareDialog?: (trip: Trip) => void;
   readonly currencyLocked?: boolean;
 }
 
@@ -51,6 +53,7 @@ export function TripDetailView({
   onArchiveFriend,
   onRestoreFriend,
   onOpenExpenses,
+  onOpenShareDialog,
   currencyLocked = false,
 }: TripDetailViewProps): ReactNode {
   const [editingTrip, setEditingTrip] = useState(false);
@@ -150,14 +153,26 @@ export function TripDetailView({
                 <p className="mt-2 text-sm leading-relaxed text-slate-600">{trip.description}</p>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setEditingTrip(true)}
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
-            >
-              <Pencil className="h-4 w-4" aria-hidden="true" />
-              Edit Trip
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenShareDialog && (
+                <button
+                  type="button"
+                  onClick={() => onOpenShareDialog(trip)}
+                  className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 py-2 text-sm font-medium text-brand-800 transition hover:bg-brand-100"
+                >
+                  <Share2 className="h-4 w-4" aria-hidden="true" />
+                  Share / Cloud
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setEditingTrip(true)}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                <Pencil className="h-4 w-4" aria-hidden="true" />
+                Edit Trip
+              </button>
+            </div>
           </div>
 
           <dl className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
