@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exportBackupV2, serializeBackupV2ForDownload } from '../../src/data/backup/backupExporter';
 import { prepareBackupImportFromText } from '../../src/data/backup/backupImporter';
+import * as checksumModule from '../../src/data/backup/checksum';
 import {
   computeRecoverySnapshotChecksum,
   executeFullReplacementRestore,
@@ -830,5 +831,129 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
       expect(metaAfter.activeSnapshotId, testCase.name).toBe(baseMeta.activeSnapshotId);
       expect(metaAfter.restoreGeneration, testCase.name).toBe(0);
     }
+  });
+
+  it('uses distinct recovery snapshot and Backup Format v2 envelope checksum contracts with zero recovery-only fields in Backup v2 digest', async () => {
+    const { prodDb, recoveryDb, coordinator } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    const { plan } = await buildPlanFromDb(prodDb);
+    await coordinator.initializeMountedGeneration();
+
+    const bulkSpy = vi
+      .spyOn(prodDb.settlements, 'bulkAdd')
+      .mockRejectedValueOnce(new Error('Fail Phase 2 to activate barrier'));
+    await expect(
+      executeFullReplacementRestore(prodDb, coordinator, plan, {
+        confirmationText: 'REPLACE',
+        closeOtherTabsConfirmed: true,
+      }),
+    ).rejects.toBeInstanceOf(RestoreExecutionError);
+    bulkSpy.mockRestore();
+
+    const baselineProd = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    const baseMeta = (await recoveryDb.meta.get(RECOVERY_META_KEY))!.value;
+    const baseSnap = (await recoveryDb.snapshots.get(RECOVERY_LATEST_SNAPSHOT_KEY))!.value;
+
+    // 1. Recovery snapshot checksum ignores mutable status (`READY` vs `FAILED`).
+    const shaFailed = await computeRecoverySnapshotChecksum({ ...baseSnap, status: 'FAILED' });
+    const shaReady = await computeRecoverySnapshotChecksum({ ...baseSnap, status: 'READY' });
+    expect(shaFailed).toBe(baseSnap.integrity.sha256);
+    expect(shaReady).toBe(baseSnap.integrity.sha256);
+
+    // 2. Capture inputs passed to computeBackupEnvelopeChecksum during replay:
+    //    - Must NOT equal recovery snapshot checksum.
+    //    - Must NOT contain any recovery-only or mutable `status` keys.
+    //    - First call hashes unsigned 7-key envelope; second call re-verifies validated 8-key envelope.
+    const capturedInputs: Array<Record<string, unknown>> = [];
+    const origCompute = checksumModule.computeBackupEnvelopeChecksum;
+    const envSpy = vi
+      .spyOn(checksumModule, 'computeBackupEnvelopeChecksum')
+      .mockImplementation(async (env) => {
+        capturedInputs.push({ ...(env as Record<string, unknown>) });
+        return origCompute(env);
+      });
+
+    // Inject a mismatch on the 2nd (post-validateBackupV2Object verification) call:
+    // must reject before Phase 2, make zero prod 'rw' writes, and retain barrier.
+    const txSpy = vi.spyOn(prodDb, 'transaction');
+    let replayCalls = 0;
+    envSpy.mockImplementation(async (env) => {
+      replayCalls += 1;
+      capturedInputs.push({ ...(env as Record<string, unknown>) });
+      const realDigest = await origCompute(env);
+      if (replayCalls === 2) {
+        return 'f'.repeat(64);
+      }
+      return realDigest;
+    });
+
+    await expect(
+      replayRecoverySnapshot(prodDb, coordinator, { closeOtherTabsConfirmed: true }),
+    ).rejects.toMatchObject({
+      name: 'RestoreExecutionError',
+      phase: 'RECOVERY_REPLAY',
+      barrierRetained: true,
+      message: expect.stringMatching(/Backup Format v2 envelope checksum mismatch/i),
+    });
+
+    const rwCalls = txSpy.mock.calls.filter((call) => call[0] === 'rw');
+    txSpy.mockRestore();
+    envSpy.mockRestore();
+
+    expect(rwCalls).toHaveLength(0);
+    expect(capturedInputs).toHaveLength(2);
+    const forbiddenRecoveryKeys = [
+      'recoveryFormatId',
+      'recoverySchemaVersion',
+      'snapshotId',
+      'restoreId',
+      'createdAt',
+      'sourceAppVersion',
+      'sourceDexieSchemaVersion',
+      'status',
+    ];
+    for (const input of capturedInputs) {
+      for (const forbidden of forbiddenRecoveryKeys) {
+        expect(Object.prototype.hasOwnProperty.call(input, forbidden)).toBe(false);
+      }
+    }
+    expect(Object.keys(capturedInputs[0]!).sort()).toEqual([
+      'appVersion',
+      'backupSchemaVersion',
+      'data',
+      'exportedAt',
+      'formatId',
+      'recordCounts',
+      'sourcePlatform',
+    ]);
+    expect(Object.keys(capturedInputs[1]!).sort()).toEqual([
+      'appVersion',
+      'backupSchemaVersion',
+      'data',
+      'exportedAt',
+      'formatId',
+      'integrity',
+      'recordCounts',
+      'sourcePlatform',
+    ]);
+
+    // Digest produced for Backup v2 envelope differs from recovery snapshot SHA-256.
+    const backupV2Digest = await origCompute(capturedInputs[0]!);
+    expect(backupV2Digest).not.toBe(baseSnap.integrity.sha256);
+
+    // Production DB untouched and barrier still active.
+    const afterFailProd = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    expect(afterFailProd.integrity.sha256).toBe(baselineProd.integrity.sha256);
+    const metaAfter = (await recoveryDb.meta.get(RECOVERY_META_KEY))!.value;
+    expect(metaAfter.activeRestore).toBe(true);
+    expect(metaAfter.activeRestoreId).toBe(baseMeta.activeRestoreId);
+    expect(metaAfter.activeSnapshotId).toBe(baseMeta.activeSnapshotId);
+    expect(metaAfter.restoreGeneration).toBe(0);
+
+    // Clean replay now succeeds end-to-end.
+    const ok = await replayRecoverySnapshot(prodDb, coordinator, { closeOtherTabsConfirmed: true });
+    expect(ok.isRecoveryReplay).toBe(true);
+    expect(ok.restoreGeneration).toBe(1);
+    expect((await recoveryDb.meta.get(RECOVERY_META_KEY))!.value.activeRestore).toBe(false);
   });
 });

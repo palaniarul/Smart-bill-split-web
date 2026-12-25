@@ -57,7 +57,7 @@ import {
 import type { RecoveryDatabase } from '../database/recoverySchema';
 import type { SmartSplitBillsDB } from '../database/schema';
 import { getAppVersion } from './backupExporter';
-import { computeUtf8Sha256Hex } from './checksum';
+import { computeBackupEnvelopeChecksum, computeUtf8Sha256Hex } from './checksum';
 
 export const RESTORE_CONFIRMATION_PHRASE = 'REPLACE' as const;
 
@@ -820,25 +820,80 @@ export async function replayRecoverySnapshot(
         );
       }
 
-      // Run complete Backup Format v2 validation (schema, field types, duplicate IDs &
-      // composite keys, referential integrity, currency/dates/safe integers, split rules,
-      // and M4 calculateTripBalances invariants) BEFORE Phase 2 touches production data.
-      const syntheticEnvelope: BackupEnvelopeV2 = {
+      // Build a strict Backup Format v2 envelope containing ONLY the 7 approved
+      // Backup v2 non-integrity fields (zero recovery-only or mutable `status` fields)
+      // and compute its SHA-256 using the Backup Format v2 checksum contract.
+      const unsignedEnvelope = {
         formatId: BACKUP_FORMAT_ID,
         backupSchemaVersion: BACKUP_SCHEMA_VERSION,
         appVersion: snapshot.sourceAppVersion,
         exportedAt: nowUtcIso(),
-        sourcePlatform: 'WEB',
+        sourcePlatform: 'WEB' as const,
         recordCounts: snapshot.recordCounts,
         data: snapshot.data,
-        integrity: snapshot.integrity,
       };
+      let envelopeSha256: string;
+      try {
+        envelopeSha256 = await computeBackupEnvelopeChecksum(unsignedEnvelope);
+      } catch (error) {
+        throw new RestoreExecutionError(
+          error instanceof Error
+            ? `Failed to compute Backup Format v2 checksum before replay: ${error.message}`
+            : 'Failed to compute Backup Format v2 checksum before replay.',
+          'RECOVERY_REPLAY',
+          state.activeRestoreId,
+          state.activeSnapshotId,
+          true,
+          error,
+        );
+      }
+
+      const syntheticEnvelope: BackupEnvelopeV2 = {
+        ...unsignedEnvelope,
+        integrity: {
+          algorithm: BACKUP_INTEGRITY_ALGORITHM,
+          canonicalization: BACKUP_CANONICALIZATION_ID,
+          sha256: envelopeSha256,
+        },
+      };
+
+      // Run complete Backup Format v2 validation (schema, field types, duplicate IDs &
+      // composite keys, referential integrity, currency/dates/safe integers, split rules,
+      // and M4 calculateTripBalances invariants) BEFORE Phase 2 touches production data.
       const validation = validateBackupV2Object(syntheticEnvelope);
       if (!validation.ok) {
         const firstIssue =
           validation.issues[0]?.message ?? 'Recovery snapshot failed Backup Format v2 validation.';
         throw new RestoreExecutionError(
           `Recovery snapshot validation failed before replay. Production database was not modified: ${firstIssue}`,
+          'RECOVERY_REPLAY',
+          state.activeRestoreId,
+          state.activeSnapshotId,
+          true,
+        );
+      }
+
+      // Independently verify the validated Backup Format v2 envelope checksum (since
+      // validateBackupV2Object() is synchronous and checks digest format only).
+      let verifiedEnvelopeSha256: string;
+      try {
+        verifiedEnvelopeSha256 = await computeBackupEnvelopeChecksum(validation.envelope);
+      } catch (error) {
+        throw new RestoreExecutionError(
+          error instanceof Error
+            ? `Failed to verify Backup Format v2 checksum before replay: ${error.message}`
+            : 'Failed to verify Backup Format v2 checksum before replay.',
+          'RECOVERY_REPLAY',
+          state.activeRestoreId,
+          state.activeSnapshotId,
+          true,
+          error,
+        );
+      }
+
+      if (verifiedEnvelopeSha256 !== validation.envelope.integrity.sha256) {
+        throw new RestoreExecutionError(
+          'Backup Format v2 envelope checksum mismatch before replay. Production database was not modified.',
           'RECOVERY_REPLAY',
           state.activeRestoreId,
           state.activeSnapshotId,
