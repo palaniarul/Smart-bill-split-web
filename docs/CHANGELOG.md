@@ -77,3 +77,11 @@ All notable changes and milestone transitions are documented here. Format follow
 - Added pending owner decision table (`M6.2-OD-01`–`M6.2-OD-08`) to `docs/DECISIONS_AND_ASSUMPTIONS.md` and updated `docs/ROADMAP.md`.
 - Saved M6.2 design report at `docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md`.
 - Design/documentation only: zero application code, frozen `backup-format-v1.schema.json`, Dexie schema v2, migrations, dependencies, or tests modified. **M6.3 not started.**
+
+### Revised Design — M6.2 Rev 2 (Owner Review Corrections) — 2026-12-25
+- Incorporated owner-approved design decisions **`OD-05`** (25 MB / 100k total / 50k per store, independent checks) and **`OD-09`** (Option A: automatic temporary local pre-restore recovery snapshot in a separate recovery IndexedDB database keeping production Dexie at `v2`).
+- Strengthened atomic restore design into 3 explicit phases (12-step pre-transaction → single 7-store `rw` transaction → post-commit verification & snapshot recovery).
+- Replaced arbitrary `0.6.0` version bump proposal with build-time `APP_VERSION` release policy (`OD-03` revised; `package.json` untouched).
+- Strengthened cross-tab safety (`OD-08`): pre-restore warning, best-effort `BroadcastChannel`, visibility/focus/pageshow stale-state detection via `localStorage` restore generation token, and optional Web Locks evaluation.
+- Updated `docs/BACKUP_RESTORE.md`, `docs/DECISIONS_AND_ASSUMPTIONS.md`, `docs/ROADMAP.md`, and `docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md`.
+- Documentation-only: zero code, schema, migrations, dependencies, or tests modified. **M6.2 remains open; M6.3 NOT STARTED.**
