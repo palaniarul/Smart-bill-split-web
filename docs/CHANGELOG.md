@@ -71,3 +71,9 @@ All notable changes and milestone transitions are documented here. Format follow
 - Recorded **M6.1 as formally closed** and **M6.2 as the next milestone** (no implementation until M6.2 design is approved; Dexie schema remains v2).
 - Saved completion report at `docs/reports/M6_1_BACKUP_AND_RESTORE_REQUIREMENTS_REPORT.md`.
 - Documentation-only change: zero application code, schema, migration, dependency, or M6.2 implementation edits.
+
+### Proposed Design — M6.2 (Backup Format & Restore Detailed Technical Design) — 2026-12-25
+- Drafted proposed **M6.2** technical design in `docs/BACKUP_RESTORE.md` (marked `PROPOSED / NOT APPROVED / NOT IMPLEMENTED`): `backupSchemaVersion: 2`, Draft 2020-12 JSON Schema outline, canonical SHA-256 integrity verification (`sorted-keys-utf8-no-ws-v1`), frozen legacy `backup-format-v1` assessment, 10-step in-memory validation pipeline, single-transaction Dexie v2 atomic replacement & cross-tab analysis, `#/backup` UX flow, Capacitor compatibility, and future test strategy.
+- Added pending owner decision table (`M6.2-OD-01`–`M6.2-OD-08`) to `docs/DECISIONS_AND_ASSUMPTIONS.md` and updated `docs/ROADMAP.md`.
+- Saved M6.2 design report at `docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md`.
+- Design/documentation only: zero application code, frozen `backup-format-v1.schema.json`, Dexie schema v2, migrations, dependencies, or tests modified. **M6.3 not started.**

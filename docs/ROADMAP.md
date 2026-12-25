@@ -1,6 +1,6 @@
 # Development Roadmap — Smart Split Bills (Web-First)
 
-**Status:** M0–M5 Closed | **M6.1 Formally Approved & Closed (2026-12-24)** | **Next Milestone: M6.2**  
+**Status:** M0–M5 Closed | M6.1 Closed | **M6.2 Design Proposed — Awaiting Owner Review & Approval** | M6.3 Not Started  
 Every milestone ends with a Markdown report under `docs/reports/` and requires owner review before starting the next milestone.
 
 ---
@@ -85,7 +85,8 @@ Every milestone ends with a Markdown report under `docs/reports/` and requires o
 ## M6 — Backup and Recovery
 - **Objective:** Protect local data and bridge Web ↔ Android via offline, versioned JSON backup and full-replacement atomic restore.
 - **M6.1 — Backup and Restore Requirements & Design:** **Formally Approved & Closed (2026-12-24).** Complete application backup across all 7 Dexie v2 stores (preserving IDs, timestamps, archived friends, soft-deleted records, shares, and currency settings), versioned JSON with independent backup schema version, full replacement restore only, strict validation & integrity metadata, offline-only atomic restore, and no cloud/sync/merge/selective restore in M6 MVP. See [docs/BACKUP_RESTORE.md](BACKUP_RESTORE.md) and [docs/reports/M6_1_BACKUP_AND_RESTORE_REQUIREMENTS_REPORT.md](reports/M6_1_BACKUP_AND_RESTORE_REQUIREMENTS_REPORT.md).
-- **M6.2 — Detailed Technical Design *(Next Milestone)*:** Finalize concrete JSON schema artifact, integrity checksum/metadata specification, exact validation pipeline, UI workflow, and test plan. **No implementation until M6.2 design is approved.**
+- **M6.2 — Detailed Technical Design *(Drafted 2026-12-25 — Awaiting Owner Approval)*:** Proposed backup JSON structure (`backupSchemaVersion: 2`, Draft 2020-12), canonical SHA-256 integrity verification, frozen legacy `backup-format-v1` assessment, 10-step in-memory validation pipeline, single-tx Dexie atomic replacement & cross-tab analysis, UX flow, Capacitor compatibility, and future test strategy. See [docs/BACKUP_RESTORE.md](BACKUP_RESTORE.md) and [docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md](reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md). **No implementation until M6.2 design is approved.**
+- **M6.3 — Implementation *(Not Started — Blocked on M6.2 Approval)*.**
 - **Acceptance Criteria (M6 overall):**
   - Export → wipe → import round-trip succeeds with exact fidelity across all 7 Dexie v2 stores.
   - Invalid, tampered, or unsupported-version backups leave existing IndexedDB untouched.

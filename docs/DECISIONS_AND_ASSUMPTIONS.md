@@ -1,6 +1,6 @@
 # Decisions and Assumptions Register — Smart Split Bills (Web-First)
 
-**Status:** M0–M5 Formally Closed | **M6.1 Formally Approved & Closed (2026-12-24)** — **Next Milestone: M6.2 (Design Only; No Implementation Yet)**
+**Status:** M0–M5 Formally Closed | M6.1 Formally Approved & Closed | **M6.2 Design Proposed — Awaiting Owner Review & Approval (M6.3 Not Started)**
 
 ---
 
@@ -67,3 +67,21 @@ Formally approved by the Product Owner on **2026-12-24** during M0 formal sign-o
 | **OD-002** | **GitHub remote configuration:** Local Git repo initialized on branch `main` inside `smart-split-bills-web/`. Owner must create/authenticate the remote GitHub repository `smart-split-bills` and supply/configure the remote URL before pushing. | **OPEN** (no remote invented; no push claimed) | **Before remote push / Vercel Git deploy** |
 | **OD-006** | **Concrete backup JSON Schema & integrity metadata spec:** M6.1 approved an independent backup schema version, record counts, integrity metadata, and full 7-store Dexie v2 coverage (preserving `backup-format-v1.schema.json` frozen as M0 baseline). Concrete JSON Schema artifact, checksum algorithm, and legacy v1 handling remain to be finalized. | **OPEN (M6.2 Design Scope)** | **M6.2 approval before implementation** |
 | **OD-007** | **Trip archiving and deletion lifecycle:** M2 omits trip archive/delete UI because deletion rules (e.g., whether archived trips remain editable or purgeable) are not yet specified. `Trip.archivedAt` column is preserved for future use. | **OPEN** | **Before M7** |
+
+---
+
+## 5. M6.2 Pending Owner Decisions *(Technical Recommendations — NOT APPROVED / NOT IMPLEMENTED)*
+
+Clearly separated from owner-approved **M6.1** decisions (`CD-17`–`CD-21`). Approval required before **M6.3** implementation begins.
+
+| ID | Question | Recommended Option | Alternatives | Reasoning | Compatibility Impact | Security / Data-Loss Impact | Owner Approval Required |
+|---|---|---|---|---|---|---|---|
+| **M6.2-OD-01** | Missing or invalid SHA-256 integrity checksum behaviour | **Hard reject** before DB write | Allow restore with warning override | Prevents silent corruption from entering the ledger; matches M6.1 safety mandate | Strict — requires checksum on all v2 backups | High — protects against truncated/corrupted restores | **Yes** |
+| **M6.2-OD-02** | Legacy `backup-format-v1` (M0 6-store) files | **Explicitly reject** with clear message; keep `backup-format-v1.schema.json` frozen | Build v1→v2 converter (requires inventing missing `tripFriends` & `currencyExponent`) | No v1 production exports exist; avoids guesswork migration | Clean v2 boundary; zero silent conversion | Prevents corrupting historical links/exponents | **Yes** |
+| **M6.2-OD-03** | Backup `appVersion` source (`package.json` is currently `"0.0.0"`) | Define explicit build-time constant (e.g. `APP_VERSION` from `package.json`) and bump `package.json` to `"0.6.0"` in M6.3 | Keep `"0.0.0"` or hardcode separate string | Accurate diagnostics during support & restore previews | Informational metadata only | None | **Yes** |
+| **M6.2-OD-04** | Unknown extra JSON fields during import | **Strict reject** (`additionalProperties: false`) | Ignore unknown fields | Catches typos/corrupted envelopes/newer format drift early | Strict within `backupSchemaVersion: 2` | Prevents silently dropping future fields | **Yes** |
+| **M6.2-OD-05** | Max backup file size & record-count caps | **25 MB** / **100,000 total records** (50,000 per store) | 10 MB / 50k or 50 MB / 250k | Protects mobile WebView memory while covering decades of trip ledgers | Very high headroom for personal/group use | Reduces OOM crashes during restore | **Yes** |
+| **M6.2-OD-06** | Destructive confirmation UI | Require typing **`REPLACE`** before enabling restore button | Single click checkbox or modal button only | Prevents accidental full-data wipe on mobile touchscreens | UI-only | High — prevents accidental data loss | **Yes** |
+| **M6.2-OD-07** | Post-restore application refresh strategy | **Full page reload** (`window.location.reload()`) | Manual React state reset across views | Resets singleton repos & local view state cleanly with zero stale-cache bugs | Brief reload after restore completes | High — eliminates stale in-memory writes | **Yes** |
+| **M6.2-OD-08** | Cross-tab notification after restore | Advisory warning before restore + optional `BroadcastChannel` reload notice in M6.3 | Advisory warning only | IndexedDB guarantees tx atomicity; channel notifies stale open tabs | Zero format impact (browser API only) | Medium — reduces stale-tab overwrite risk | **Yes** |
+
