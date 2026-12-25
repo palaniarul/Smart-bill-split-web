@@ -109,6 +109,14 @@ export class DexieTripRepository implements TripRepository {
     return trip;
   }
 
+  async hasLedgerHistory(tripId: EntityId): Promise<boolean> {
+    const [expenseCount, settlementCount] = await Promise.all([
+      this.db.expenses.where('tripId').equals(tripId).count(),
+      this.db.settlements.where('tripId').equals(tripId).count(),
+    ]);
+    return expenseCount > 0 || settlementCount > 0;
+  }
+
   async update(id: EntityId, input: TripInput): Promise<Trip> {
     const validation = validateTripInput(input);
     if (!validation.ok) {
@@ -118,24 +126,46 @@ export class DexieTripRepository implements TripRepository {
       );
     }
 
-    return this.db.transaction('rw', this.db.trips, async () => {
-      const existing = await this.db.trips.get(id);
-      if (!existing) {
-        throw new RepositoryValidationError('Trip not found.');
-      }
-      const updated: Trip = {
-        ...existing,
-        name: validation.value.name,
-        description: validation.value.description,
-        currencyCode: validation.value.currencyCode,
-        currencyExponent: validation.value.currencyExponent,
-        startDate: validation.value.startDate,
-        endDate: validation.value.endDate,
-        updatedAt: nowUtcIso(),
-      };
-      await this.db.trips.put(updated);
-      return updated;
-    });
+    return this.db.transaction(
+      'rw',
+      [this.db.trips, this.db.expenses, this.db.settlements],
+      async () => {
+        const existing = await this.db.trips.get(id);
+        if (!existing) {
+          throw new RepositoryValidationError('Trip not found.');
+        }
+
+        const currencyChanged = validation.value.currencyCode !== existing.currencyCode;
+        const exponentChanged = validation.value.currencyExponent !== existing.currencyExponent;
+        if (currencyChanged || exponentChanged) {
+          const [expenseCount, settlementCount] = await Promise.all([
+            this.db.expenses.where('tripId').equals(id).count(),
+            this.db.settlements.where('tripId').equals(id).count(),
+          ]);
+          if (expenseCount > 0 || settlementCount > 0) {
+            const msg =
+              'Trip currency cannot be changed after expenses or settlements have been recorded (including deleted records).';
+            const fieldErrors: Record<string, string> = {};
+            if (currencyChanged) fieldErrors.currencyCode = msg;
+            if (exponentChanged) fieldErrors.currencyExponent = msg;
+            throw new RepositoryValidationError(msg, fieldErrors);
+          }
+        }
+
+        const updated: Trip = {
+          ...existing,
+          name: validation.value.name,
+          description: validation.value.description,
+          currencyCode: validation.value.currencyCode,
+          currencyExponent: validation.value.currencyExponent,
+          startDate: validation.value.startDate,
+          endDate: validation.value.endDate,
+          updatedAt: nowUtcIso(),
+        };
+        await this.db.trips.put(updated);
+        return updated;
+      },
+    );
   }
 }
 
@@ -691,14 +721,116 @@ export class DexieExpenseRepository implements ExpenseRepository {
     const { expense, participants } = record;
     await this.db.transaction(
       'rw',
-      [this.db.trips, this.db.expenses, this.db.expenseParticipants],
+      [
+        this.db.trips,
+        this.db.friends,
+        this.db.tripFriends,
+        this.db.categories,
+        this.db.expenses,
+        this.db.expenseParticipants,
+      ],
       async () => {
         const trip = await this.db.trips.get(expense.tripId);
         if (!trip) {
-          throw new RepositoryValidationError('Trip not found.');
+          throw new RepositoryValidationError('Trip not found.', { tripId: 'Trip not found.' });
         }
+
+        const existing = await this.db.expenses.get(expense.id);
+        if (!existing && trip.archivedAt !== null) {
+          throw new RepositoryValidationError(
+            'New expenses cannot be added to an archived trip.',
+            { tripId: 'Trip is archived.' },
+          );
+        }
+        if (existing && existing.tripId !== expense.tripId) {
+          throw new RepositoryValidationError(
+            'Moving an expense to a different trip is not allowed.',
+            { tripId: 'Cannot change the trip of an existing expense.' },
+          );
+        }
+
+        const links = await this.db.tripFriends.where('tripId').equals(trip.id).toArray();
+        const linkedFriendIds = links.map((link) => link.friendId);
+        const linkedFriends =
+          linkedFriendIds.length > 0 ? await this.db.friends.bulkGet(linkedFriendIds) : [];
+
+        const allowedFriendIds = new Set<EntityId>();
+        const archivedTripFriendIds = new Set<EntityId>();
+        for (const friend of linkedFriends) {
+          if (!friend) continue;
+          if (friend.archivedAt === null) {
+            allowedFriendIds.add(friend.id);
+          } else {
+            archivedTripFriendIds.add(friend.id);
+          }
+        }
+
+        // Preserve legitimate historical references (including archived friends) on existing expenses.
+        if (existing) {
+          const existingParticipants = await this.db.expenseParticipants
+            .where('expenseId')
+            .equals(existing.id)
+            .toArray();
+          const historicalFriendIds = new Set<EntityId>([
+            existing.payerFriendId,
+            ...existingParticipants.map((p) => p.friendId),
+          ]);
+          for (const historicalId of historicalFriendIds) {
+            allowedFriendIds.add(historicalId);
+          }
+        } else {
+          if (archivedTripFriendIds.has(expense.payerFriendId)) {
+            throw new RepositoryValidationError(
+              'Archived friends cannot be selected as payer for new expenses. Restore the friend first.',
+              { payerFriendId: 'Archived friends cannot be selected for new expenses.' },
+            );
+          }
+          for (const participant of participants) {
+            if (archivedTripFriendIds.has(participant.friendId)) {
+              throw new RepositoryValidationError(
+                'Archived friends cannot be added to new expenses. Restore the friend first.',
+                { participants: 'Archived friends cannot be added to new expenses.' },
+              );
+            }
+          }
+        }
+
+        const allCategories = await this.db.categories.toArray();
+        const validCategoryIds = new Set(allCategories.map((cat) => cat.id));
+
+        const validation = validateExpenseInput(
+          {
+            tripId: expense.tripId,
+            description: expense.description,
+            totalAmountMinor: expense.totalAmountMinor,
+            currencyCode: expense.currencyCode,
+            payerFriendId: expense.payerFriendId,
+            expenseDate: expense.expenseDate,
+            splitMethod: expense.splitMethod,
+            categoryId: expense.categoryId,
+            notes: expense.notes,
+            participants: participants.map((p) => ({
+              friendId: p.friendId,
+              shareAmountMinor: p.shareAmountMinor,
+            })),
+          },
+          {
+            tripCurrencyCode: trip.currencyCode,
+            tripCurrencyExponent: trip.currencyExponent,
+            allowedTripFriendIds: allowedFriendIds,
+            validCategoryIds,
+          },
+        );
+        if (!validation.ok) {
+          throw new RepositoryValidationError(
+            firstErrorMessage(validation.errors, 'Invalid expense details.'),
+            validation.errors,
+          );
+        }
+
+        // Also ensure caller-provided participant shares strictly match positive sum rules.
         const shareCheck = validateCustomSplitShares(
-          expense.totalAmountMinor,
+          validation.value.totalAmountMinor,
           participants.map((p) => ({
             friendId: p.friendId,
             shareAmountMinor: p.shareAmountMinor,
@@ -712,11 +844,20 @@ export class DexieExpenseRepository implements ExpenseRepository {
             shareCheck.errors,
           );
         }
+
+        const normalizedExpense: Expense = {
+          ...expense,
+          description: validation.value.description,
+          currencyCode: validation.value.currencyCode,
+          expenseDate: validation.value.expenseDate,
+          categoryId: validation.value.categoryId,
+          notes: validation.value.notes,
+        };
         const normalizedParticipants = participants.map((p) => ({
           ...p,
           expenseId: expense.id,
         }));
-        await this.db.expenses.put(expense);
+        await this.db.expenses.put(normalizedExpense);
         await this.db.expenseParticipants.where('expenseId').equals(expense.id).delete();
         await this.db.expenseParticipants.bulkAdd(normalizedParticipants);
       },
@@ -889,15 +1030,55 @@ export class DexieSettlementRepository implements SettlementRepository {
       async () => {
         const trip = await this.db.trips.get(settlement.tripId);
         if (!trip) {
-          throw new RepositoryValidationError('Trip not found.');
+          throw new RepositoryValidationError('Trip not found.', { tripId: 'Trip not found.' });
+        }
+
+        const existing = await this.db.settlements.get(settlement.id);
+        if (!existing && trip.archivedAt !== null) {
+          throw new RepositoryValidationError(
+            'New settlements cannot be added to an archived trip.',
+            { tripId: 'Trip is archived.' },
+          );
+        }
+        if (existing && existing.tripId !== settlement.tripId) {
+          throw new RepositoryValidationError(
+            'Moving a settlement to a different trip is not allowed.',
+            { tripId: 'Cannot change the trip of an existing settlement.' },
+          );
         }
 
         const links = await this.db.tripFriends.where('tripId').equals(trip.id).toArray();
-        const allowedFriendIds = new Set<EntityId>(links.map((link) => link.friendId));
-        const existing = await this.db.settlements.get(settlement.id);
+        const linkedFriendIds = links.map((link) => link.friendId);
+        const linkedFriends =
+          linkedFriendIds.length > 0 ? await this.db.friends.bulkGet(linkedFriendIds) : [];
+
+        const allowedFriendIds = new Set<EntityId>();
+        const archivedTripFriendIds = new Set<EntityId>();
+        for (const friend of linkedFriends) {
+          if (!friend) continue;
+          if (friend.archivedAt === null) {
+            allowedFriendIds.add(friend.id);
+          } else {
+            archivedTripFriendIds.add(friend.id);
+          }
+        }
+
         if (existing) {
           allowedFriendIds.add(existing.fromFriendId);
           allowedFriendIds.add(existing.toFriendId);
+        } else {
+          if (archivedTripFriendIds.has(settlement.fromFriendId)) {
+            throw new RepositoryValidationError(
+              'Archived friends cannot be selected as sender for new settlements. Restore the friend first.',
+              { fromFriendId: 'Archived friends cannot be selected for new settlements.' },
+            );
+          }
+          if (archivedTripFriendIds.has(settlement.toFriendId)) {
+            throw new RepositoryValidationError(
+              'Archived friends cannot be selected as receiver for new settlements. Restore the friend first.',
+              { toFriendId: 'Archived friends cannot be selected for new settlements.' },
+            );
+          }
         }
 
         const validation = validateSettlementInput(
@@ -926,6 +1107,10 @@ export class DexieSettlementRepository implements SettlementRepository {
 
         await this.db.settlements.put({
           ...settlement,
+          currencyCode: validation.value.currencyCode,
+          settlementDate: validation.value.settlementDate,
+          reference: validation.value.reference,
+          notes: validation.value.notes,
           status: 'RECORDED',
         });
       },

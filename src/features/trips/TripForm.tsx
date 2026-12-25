@@ -15,11 +15,18 @@ import { RepositoryValidationError } from '../../data/repositories/interfaces';
 export interface TripFormProps {
   readonly mode: 'create' | 'edit';
   readonly initialTrip?: Trip;
+  readonly currencyLocked?: boolean;
   readonly onSubmit: (input: TripInput) => Promise<void>;
   readonly onCancel: () => void;
 }
 
-export function TripForm({ mode, initialTrip, onSubmit, onCancel }: TripFormProps): ReactNode {
+export function TripForm({
+  mode,
+  initialTrip,
+  currencyLocked = false,
+  onSubmit,
+  onCancel,
+}: TripFormProps): ReactNode {
   const [name, setName] = useState(initialTrip?.name ?? '');
   const [description, setDescription] = useState(initialTrip?.description ?? '');
   const [startDate, setStartDate] = useState(initialTrip?.startDate ?? '');
@@ -35,6 +42,7 @@ export function TripForm({ mode, initialTrip, onSubmit, onCancel }: TripFormProp
   const [submitting, setSubmitting] = useState(false);
 
   const handleCurrencyPreset = (nextCode: string): void => {
+    if (currencyLocked) return;
     setCurrencyCode(nextCode);
     setCurrencyExponent(String(inferDefaultCurrencyExponent(nextCode)));
     setErrors((prev) => ({ ...prev, currencyCode: '', currencyExponent: '' }));
@@ -50,8 +58,9 @@ export function TripForm({ mode, initialTrip, onSubmit, onCancel }: TripFormProp
       description: description.trim() === '' ? null : description,
       startDate: startDate.trim() === '' ? null : startDate,
       endDate: endDate.trim() === '' ? null : endDate,
-      currencyCode,
-      currencyExponent: parsedExponent,
+      currencyCode: currencyLocked && initialTrip ? initialTrip.currencyCode : currencyCode,
+      currencyExponent:
+        currencyLocked && initialTrip ? initialTrip.currencyExponent : parsedExponent,
     };
 
     const validation = validateTripInput(input);
@@ -192,9 +201,26 @@ export function TripForm({ mode, initialTrip, onSubmit, onCancel }: TripFormProp
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-        <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
-          Currency Configuration
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+            Currency Configuration
+          </p>
+          {currencyLocked && (
+            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-900">
+              Locked
+            </span>
+          )}
+        </div>
+        {currencyLocked && (
+          <p
+            role="note"
+            className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900"
+          >
+            Currency and minor-unit decimals cannot be changed because this trip already has
+            recorded expenses or settlements (including deleted records). Create a new trip to use
+            a different currency.
+          </p>
+        )}
         <div className="mt-2 flex flex-wrap gap-1.5">
           {COMMON_CURRENCY_PRESETS.slice(0, 6).map((preset) => {
             const active = currencyCode.trim().toUpperCase() === preset.code;
@@ -202,8 +228,9 @@ export function TripForm({ mode, initialTrip, onSubmit, onCancel }: TripFormProp
               <button
                 key={preset.code}
                 type="button"
+                disabled={currencyLocked}
                 onClick={() => handleCurrencyPreset(preset.code)}
-                className={`min-h-[36px] rounded-lg px-2.5 text-xs font-medium transition ${
+                className={`min-h-[36px] rounded-lg px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
                   active
                     ? 'bg-brand-700 text-white'
                     : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -215,8 +242,9 @@ export function TripForm({ mode, initialTrip, onSubmit, onCancel }: TripFormProp
           })}
           <button
             type="button"
+            disabled={currencyLocked}
             onClick={() => handleCurrencyPreset('JPY')}
-            className={`min-h-[36px] rounded-lg px-2.5 text-xs font-medium transition ${
+            className={`min-h-[36px] rounded-lg px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
               currencyCode.trim().toUpperCase() === 'JPY'
                 ? 'bg-brand-700 text-white'
                 : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
@@ -238,12 +266,13 @@ export function TripForm({ mode, initialTrip, onSubmit, onCancel }: TripFormProp
               id="trip-currency-code"
               type="text"
               maxLength={3}
+              disabled={currencyLocked}
               value={currencyCode}
               onChange={(event) => setCurrencyCode(event.target.value.toUpperCase())}
               placeholder="INR"
               aria-invalid={Boolean(errors.currencyCode)}
               aria-describedby={errors.currencyCode ? 'trip-currency-error' : undefined}
-              className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-medium uppercase tracking-wider text-slate-900 focus:border-brand-600 focus:outline-2 focus:outline-offset-0 focus:outline-brand-100"
+              className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-medium uppercase tracking-wider text-slate-900 placeholder:text-slate-400 focus:border-brand-600 focus:outline-2 focus:outline-offset-0 focus:outline-brand-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
             />
             {errors.currencyCode && (
               <p id="trip-currency-error" className="mt-1 text-xs text-rose-700">
@@ -261,11 +290,12 @@ export function TripForm({ mode, initialTrip, onSubmit, onCancel }: TripFormProp
             </label>
             <select
               id="trip-currency-exponent"
+              disabled={currencyLocked}
               value={currencyExponent}
               onChange={(event) => setCurrencyExponent(event.target.value)}
               aria-invalid={Boolean(errors.currencyExponent)}
               aria-describedby={errors.currencyExponent ? 'trip-exponent-error' : undefined}
-              className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-brand-600 focus:outline-2 focus:outline-offset-0 focus:outline-brand-100"
+              className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-brand-600 focus:outline-2 focus:outline-offset-0 focus:outline-brand-100 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
             >
               {SUPPORTED_CURRENCY_EXPONENTS.map((exp) => (
                 <option key={exp} value={String(exp)}>

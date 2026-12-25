@@ -38,6 +38,7 @@ export function TripsAndFriendsView({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [banner, setBanner] = useState<StatusBanner | null>(null);
+  const [selectedTripCurrencyLocked, setSelectedTripCurrencyLocked] = useState(false);
 
   const loadAll = useCallback(async (): Promise<void> => {
     try {
@@ -62,6 +63,25 @@ export function TripsAndFriendsView({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (subView.kind !== 'trip_detail' || !tripRepository.hasLedgerHistory) {
+      setSelectedTripCurrencyLocked(false);
+      return;
+    }
+    void tripRepository
+      .hasLedgerHistory(subView.tripId)
+      .then((hasHistory) => {
+        if (!cancelled) setSelectedTripCurrencyLocked(hasHistory);
+      })
+      .catch(() => {
+        if (!cancelled) setSelectedTripCurrencyLocked(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subView, tripRepository, trips]);
 
   const friendCountByTrip = useMemo(() => {
     const counts = new Map<string, number>();
@@ -260,6 +280,7 @@ export function TripsAndFriendsView({
             trip={selectedTrip}
             linkedFriends={linkedFriendsForSelectedTrip}
             allFriends={friends}
+            currencyLocked={selectedTripCurrencyLocked}
             onBack={() => onNavigateHash('#/trips')}
             onUpdateTrip={handleUpdateTrip}
             onAddExistingFriend={handleAddExistingFriend}

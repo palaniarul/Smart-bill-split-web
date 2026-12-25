@@ -42,6 +42,7 @@ export interface CreateTripResult {
 export interface TripRepository {
   getById(id: EntityId): Promise<Trip | undefined>;
   listAll(): Promise<readonly Trip[]>;
+  hasLedgerHistory?(tripId: EntityId): Promise<boolean>;
   create(input: TripInput): Promise<Trip>;
   update(id: EntityId, input: TripInput): Promise<Trip>;
 }

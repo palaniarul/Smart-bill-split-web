@@ -178,8 +178,6 @@ export function calculateTripBalances(input: CalculateTripBalancesInput): TripBa
       continue;
     }
 
-    activeExpenseCount += 1;
-
     if (expense.currencyCode !== trip.currencyCode) {
       shareSumMatchesExpenseTotal = false;
       issues.push(
@@ -235,6 +233,7 @@ export function calculateTripBalances(input: CalculateTripBalancesInput): TripBa
       continue;
     }
 
+    activeExpenseCount += 1;
     totalSpentMinor = safeAdd(
       totalSpentMinor,
       expense.totalAmountMinor,
@@ -272,8 +271,6 @@ export function calculateTripBalances(input: CalculateTripBalancesInput): TripBa
       continue;
     }
 
-    activeSettlementCount += 1;
-
     if (settlement.currencyCode !== trip.currencyCode) {
       settlementConservationHolds = false;
       issues.push(
@@ -294,6 +291,7 @@ export function calculateTripBalances(input: CalculateTripBalancesInput): TripBa
       continue;
     }
 
+    activeSettlementCount += 1;
     totalSettlementsMinor = safeAdd(
       totalSettlementsMinor,
       settlement.amountMinor,

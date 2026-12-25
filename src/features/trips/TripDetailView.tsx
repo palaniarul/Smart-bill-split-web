@@ -29,6 +29,7 @@ export interface TripDetailViewProps {
   readonly onArchiveFriend: (friendId: string) => Promise<void>;
   readonly onRestoreFriend: (friendId: string) => Promise<void>;
   readonly onOpenExpenses?: (tripId: string) => void;
+  readonly currencyLocked?: boolean;
 }
 
 function formatDateRange(trip: Trip): string {
@@ -50,6 +51,7 @@ export function TripDetailView({
   onArchiveFriend,
   onRestoreFriend,
   onOpenExpenses,
+  currencyLocked = false,
 }: TripDetailViewProps): ReactNode {
   const [editingTrip, setEditingTrip] = useState(false);
   const [showAddExisting, setShowAddExisting] = useState(false);
@@ -127,6 +129,7 @@ export function TripDetailView({
         <TripForm
           mode="edit"
           initialTrip={trip}
+          currencyLocked={currencyLocked}
           onSubmit={async (input) => {
             await onUpdateTrip(trip.id, input);
             setEditingTrip(false);
