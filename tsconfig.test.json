@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom/vitest", "node"],
+    "noEmit": true
+  },
+  "include": [
+    "vitest.config.ts",
+    "tests/setup.ts",
+    "tests/integration/**/*.test.ts"
+  ],
+  "exclude": ["dist", "node_modules"]
+}

@@ -12,6 +12,7 @@ import {
 } from '../../src/data/repositories/dexieRepositories';
 import { RepositoryValidationError } from '../../src/data/repositories/interfaces';
 
+const createdDbs: SmartSplitBillsDB[] = [];
 const createdDbNames: string[] = [];
 const NOW = '2026-12-24T12:00:00.000Z';
 
@@ -23,6 +24,7 @@ function nextDbName(): string {
 
 async function setupFixture() {
   const db: SmartSplitBillsDB = createDatabase(nextDbName());
+  createdDbs.push(db);
   await db.open();
   await ensureSeedCategories(db);
   const trips = new DexieTripRepository(db);
@@ -54,6 +56,12 @@ async function setupFixture() {
 }
 
 afterEach(async () => {
+  while (createdDbs.length > 0) {
+    const db = createdDbs.pop();
+    if (db?.isOpen()) {
+      db.close();
+    }
+  }
   while (createdDbNames.length > 0) {
     const name = createdDbNames.pop();
     if (name) {
