@@ -1,10 +1,10 @@
-# Smart Split Bills — M6.3 Lite Implementation Plan *(PLAN ONLY)*
+# Smart Split Bills — M6.3 Lite Implementation Plan (Rev 2 — Corrected) *(PLAN ONLY)*
 
 **Date:** 2026-12-25  
 **M6.1 Status:** **CLOSED** (2026-12-24)  
 **M6.2 Status:** **CLOSED — Owner Approved Rev 5 (2026-12-25)**  
 **M6.3 Lite Status:** **PLAN ONLY — Awaiting separate implementation authorization**  
-**Scope Notice:** Zero source code, tests, dependencies, schemas, configuration, CI files, or existing documentation were modified when creating this plan.
+**Scope Notice:** Zero source code, tests, dependencies, schemas, or configuration were modified. This document updates the saved plan report only.
 
 ---
 
@@ -26,23 +26,50 @@
 
 ---
 
-## 3. Minimal Architecture (M6.3 Lite)
+## 3. Minimal Architecture (M6.3 Lite — Corrected)
 
-- **Recovery DB:** Minimal separate IndexedDB **`smart-split-bills-recovery-db`** (`recoverySchemaVersion: 1`) with two stores:
-  - `meta` (key `'restoreState'`): `{ restoreGeneration: number, activeRestore: boolean, lastRestoreId: string | null, updatedAt: string }` — seeded atomically on DB `on('populate')`.
-  - `snapshots` (key `'latest'`): single temporary pre-restore 7-store envelope (`recoverySchemaVersion: 1`, `status: 'READY' | 'FAILED' | 'COMPLETED'`, `recordCounts`, `data`, `integrity` SHA-256 excluding `status`/`integrity`).
-- **Coordinator:** Single named Web Lock **`ssb-ledger-mutation`** (`mode: 'shared'` for ordinary writes, `mode: 'exclusive'` with `ifAvailable: true` for restore/recovery).
-- **Validator:** Zero-dependency pure-TS strict validator (`additionalProperties: false`, no `new Function`/CSP issues, no new npm dependencies).
+### A. Separate Recovery Database (`smart-split-bills-recovery-db`, `recoverySchemaVersion: 1`)
+- **`meta` store (key `'restoreState'`):**
+  ```json
+  {
+    "restoreGeneration": 0,
+    "activeRestore": false,
+    "activeRestoreId": null,
+    "activeSnapshotId": null,
+    "lastRestoreId": null,
+    "updatedAt": "2026-12-25T00:00:00.000Z"
+  }
+  ```
+  - **When inactive:** `activeRestore === false`, `activeRestoreId === null`, `activeSnapshotId === null`.
+  - **When active:** `activeRestore === true`, and **both** `activeRestoreId` and `activeSnapshotId` must be valid non-empty strings referencing the corresponding restore operation and the verified recovery snapshot in `snapshots`.
+  - **Strict fail-closed validation:** Any missing, unreadable, inconsistent, or invalid state (`activeRestore === false` with non-null IDs; `activeRestore === true` with null/empty/invalid IDs; non-safe-integer/negative `restoreGeneration`; invalid timestamp; or `activeSnapshotId` / `activeRestoreId` failing to match a valid recovery snapshot) **fails closed** with zero production DB write.
+  - **Initialization rule:** Use Dexie **`on('populate')` ONLY** for first-time initialization of `smart-split-bills-recovery-db` (seeding the valid inactive record once). **Never** automatically recreate, repair, or silently reset missing or invalid recovery metadata after initial database creation — fail closed instead.
+
+- **`snapshots` store (key `'latest'`):**
+  - Stores the single pre-restore 7-store envelope (`recoveryFormatId`, `recoverySchemaVersion: 1`, `snapshotId`, `restoreId`, `createdAt`, `sourceAppVersion`, `sourceDexieSchemaVersion: 2`, `status: 'READY' | 'FAILED' | 'COMPLETED'`, `recordCounts`, `data`, `integrity` SHA-256 excluding mutable `status` and `integrity`).
+  - **Lifecycle invariants:**
+    - Capture all 7 production stores in one `'r'` transaction → durably write snapshot → read back & verify all 7 counts + SHA-256 → **only then** mark `'READY'`.
+    - **Never** allow a failed or unverified snapshot to authorize restore.
+    - A verified snapshot **must survive** failed or interrupted restores (never deleted or overwritten while `activeRestore === true`).
+    - **Never** clear `activeRestore`, `activeRestoreId`, or `activeSnapshotId` before **independent Phase 3 verification AND one atomic recovery DB `'rw'` finalization transaction (`[snapshots, meta]`)** complete.
+
+### B. Single Canonical Coordinator Path
+- **Canonical path:** `src/data/coordination/ledgerCoordinator.ts` (one coordinator module for the entire app — **never** create a second coordinator).
+- Uses named Web Lock **`ssb-ledger-mutation`** (`mode: 'shared'` for ordinary writes, `mode: 'exclusive'` with `ifAvailable: true` for restore/recovery).
+- `localStorage` is **strictly a non-authoritative cache** (never consulted as fallback when recovery DB or `meta['restoreState']` is unavailable/invalid).
+
+### C. Zero-Dependency Strict Validator
+- Pure-TS Draft-2020-12-equivalent validator in `src/domain/backup/backupV2Validator.ts` (`additionalProperties: false`, no `new Function`/CSP issues, zero new npm dependencies).
 
 ---
 
-## 4. Implementation Stages & Exact Files
+## 4. Implementation Stages, Corrected Dependency Order & Exact Files
 
 ### Stage M6.3.1 — Core Backup & Validation *(Zero changes to existing repositories or DB writes)*
 - **Create:**
-  - `src/domain/backup/backupV2Types.ts` (`BackupEnvelopeV2`, `formatId`, `backupSchemaVersion: 2`, caps `25 MB` / `100,000` total / `50,000` per store, `CANONICALIZATION_ID`)
+  - `src/domain/backup/backupV2Types.ts` (`BackupEnvelopeV2`, `formatId: "smart-split-bills-backup"`, `backupSchemaVersion: 2`, caps `25 MB` / `100,000` total / `50,000` per store, `CANONICALIZATION_ID`)
   - `src/domain/backup/canonicalJson.ts` (recursive UTF-16 code-unit sorted-key compact JSON; rejects `NaN`, `Infinity`, `undefined`, `__proto__`)
-  - `src/domain/backup/backupV2Validator.ts` (strict schema check, unknown-field rejection, legacy `v1` rejection, length/date/UTC/currency checks, duplicate IDs & composite uniqueness, referential integrity allowing archived friends on historical records, `ASSUMP-001`–`004` & `calculateTripBalances` zero-sum invariants, `recordCounts` parity, independent size/count caps)
+  - `src/domain/backup/backupV2Validator.ts` (strict schema, unknown-field rejection, legacy `v1` rejection, length/date/UTC/currency checks, duplicate IDs & composite uniqueness, referential integrity allowing archived friends on historical records, `ASSUMP-001`–`004` & `calculateTripBalances` zero-sum invariants, `recordCounts` parity, independent size/count caps)
   - `src/data/backup/checksum.ts` (`crypto.subtle.digest('SHA-256', ...)`, 64-char lowercase hex, clear error if `crypto.subtle` unavailable)
   - `src/data/backup/backupExporter.ts` (single `'r'` 7-store transaction, `id`-sorted arrays, preserves archived & soft-deleted records, closes tx before hashing)
   - `src/data/backup/backupImporter.ts` (checks `file.size <= 25 MB` before `file.text()`, runs validator + SHA-256 verification, outputs immutable `ValidatedRestorePlan`)
@@ -52,37 +79,37 @@
   - `src/data/repositories/interfaces.ts` (add `BackupRepositoryV2`)
 - **Tests & acceptance:** Byte-identical deterministic export (normalizing `exportedAt`); known SHA-256 vectors; `> 25 MB` rejected before reading text; `v1`, unknown fields, tampered payload, bad dates, invalid splits (±1 paisa), broken references, and `> 100k`/`> 50k` caps all rejected with zero DB writes.
 
-### Stage M6.3.2 — Safe Restore, Recovery Snapshot & Backup UI
-- **Depends on:** M6.3.1 (build `recoveryTypes.ts`, `recoverySchema.ts`, and `ledgerCoordinator.ts` first, then `restoreService.ts` + UI).
-- **Create:**
-  - `src/domain/backup/recoveryTypes.ts` (`RestoreState`, `RecoverySnapshotV1`, `validateRestoreState()`, typed errors: `RecoveryMetadataUnavailableError`, `RestoreRecoveryRequiredError`, `StaleTabSessionError`, `RestoreLockBusyError`, `WebLocksUnavailableError`)
-  - `src/data/database/recoverySchema.ts` (`RecoveryDatabase` v1 + `on('populate')` `'IDLE'` seed)
-  - `src/data/backup/restoreService.ts`:
-    - Fail closed if `!navigator.locks`.
-    - Single `'r'` 7-store snapshot write → separate read-back verify (counts + SHA-256) → mark `'READY'` (abort before touching production DB on failure or `QuotaExceededError`).
-    - Set `meta['restoreState'].activeRestore = true` before Phase 2.
-    - **Phase 2:** One 7-store Dexie `'rw'` transaction (clear child→parent, `bulkAdd` parent→child, in-tx `.count()` verify, throw on any error).
-    - **Phase 3:** Re-read all 7 stores, verify counts + `calculateTripBalances` (`allPassed && netBalanceSumMinor === 0`).
-    - **On Phase 3 pass:** One atomic recovery DB `'rw'` transaction (`[snapshots, meta]`) increments `restoreGeneration`, sets `activeRestore = false`, sets `lastRestoreId`, marks snapshot `'COMPLETED'`; retain snapshot until user dismisses/replaces; trigger `window.location.reload()`.
-    - **On Phase 2/3 failure:** Preserve snapshot (`'FAILED'`), keep `activeRestore = true` (blocks ordinary writes), expose `replayRecoverySnapshot()` using the exact same Phase 2 + Phase 3 + finalization sequence.
-  - `src/features/backup/BackupView.tsx` & `src/features/backup/RecoveryStatusBanner.tsx` (export, file select, validation errors, impact preview, *"Export Current Data First"*, mandatory close-other-tabs/PWAs checkbox + honest limit note, typed **`REPLACE`**, disabled restore/recovery without `navigator.locks`, non-dismissible recovery banner, safe metadata-unavailable pause banner)
-  - `tests/integration/safeRestoreAndRecovery.test.ts`, `tests/unit/backupView.test.tsx`
-- **Modify:**
-  - `src/app/App.tsx` & `src/app/AppShell.tsx` (mount `BackupView` when `backupRepository` is provided, render `RecoveryStatusBanner`; update M6 copy cleanly)
-- **Tests & acceptance:** Full 7-store export → modify/wipe → restore round-trip; Phase 2 error rolls back cleanly with snapshot preserved & barrier active; Phase 3 failure does not bump `restoreGeneration`; replay restores original data & clears barrier only after Phase 3 passes; `navigator.locks` absent disables restore/recovery while export still works; UI requires both checkbox and exact `REPLACE`.
+### Stage M6.3.2 — Recovery Foundation, Coordinator Foundation, Safe Restore & Backup UI
+- **Strict internal order (coordinator foundation built BEFORE `restoreService.ts`):**
+  1. `src/domain/backup/recoveryTypes.ts` (`RestoreState`, `RecoverySnapshotV1`, `SnapshotStatus = 'READY' | 'FAILED' | 'COMPLETED'`, strict `validateRestoreState()` enforcing active/inactive ID consistency, `validateActiveBarrierReference()`, typed errors: `RecoveryMetadataUnavailableError`, `RestoreRecoveryRequiredError`, `StaleTabSessionError`, `RestoreLockBusyError`, `WebLocksUnavailableError`)
+  2. `src/data/database/recoverySchema.ts` (`RecoveryDatabase` v1; **`on('populate')` ONLY** for first-time inactive `meta['restoreState']` seed — zero auto-recreation on later opens)
+  3. **`src/data/coordination/ledgerCoordinator.ts`** *(foundation — extended in M6.3.3, never duplicated)*: `LOCK_NAME = 'ssb-ledger-mutation'`, `isWebLocksSupported()`, `runCoordinatedMutation()` (shared lock + strict metadata read/validate + generation match + inactive barrier check), `runExclusiveLedgerOperation()` (fail closed if `!navigator.locks`, acquire `{ mode: 'exclusive', ifAvailable: true }`), non-authoritative `localStorage` cache helper
+  4. `src/data/backup/restoreService.ts` *(depends on steps 1–3 + M6.3.1)*:
+     - Fail closed immediately if `!navigator.locks`.
+     - Execute inside `runExclusiveLedgerOperation()` (never held during user review / typing `REPLACE`).
+     - Capture all 7 stores in one `'r'` tx → durably write snapshot → read back & verify counts + SHA-256 → mark **`'READY'`** (abort before Phase 2 on any error or `QuotaExceededError`; failed/unverified snapshot can never authorize restore).
+     - Commit durable barrier in one recovery DB `'rw'` tx (`[snapshots, meta]`): confirm snapshot is verified **`'READY'`** and matches IDs, then set `activeRestore = true`, `activeRestoreId = restoreId`, `activeSnapshotId = snapshotId`, `updatedAt = now`.
+     - **Phase 2:** One 7-store Dexie `'rw'` transaction (clear child→parent, `bulkAdd` parent→child, in-tx `.count()` verify, abort/throw on any error).
+     - **Phase 3:** Re-read all 7 stores independently, verify all 7 counts + `calculateTripBalances` (`allPassed && netBalanceSumMinor === 0`).
+     - **On Phase 3 pass:** One atomic recovery DB `'rw'` finalization tx (`[snapshots, meta]`): increment `restoreGeneration`, set `activeRestore = false`, `activeRestoreId = null`, `activeSnapshotId = null`, `lastRestoreId = restoreId`, `updatedAt = now`, mark snapshot **`'COMPLETED'`**; only then mirror `restoreGeneration` to `localStorage` cache and execute `window.location.reload()`. Retain verified snapshot until user dismisses or next restore replaces it.
+     - **On Phase 2/3 failure:** Preserve snapshot (mark **`'FAILED'`** inside recovery DB `'rw'` tx), keep `activeRestore = true` with valid `activeRestoreId`/`activeSnapshotId`, and expose `replayRecoverySnapshot()` (validates retained snapshot integrity + barrier reference, then replays through the exact same Phase 2 + Phase 3 + atomic finalization tx).
+  5. `src/features/backup/BackupView.tsx` & `src/features/backup/RecoveryStatusBanner.tsx` (export, file select, validation errors, impact preview, *"Export Current Data First"*, mandatory close-other-tabs/PWAs checkbox + honest limit note, typed **`REPLACE`**, disabled restore/recovery without `navigator.locks`, non-dismissible recovery banner, safe metadata-unavailable pause banner)
+  6. Wire `#/backup` & `RecoveryStatusBanner` in `src/app/App.tsx` and `src/app/AppShell.tsx`.
+- **Tests:** `tests/unit/recoveryMetadataValidation.test.ts`, `tests/integration/recoveryDatabase.test.ts`, `tests/integration/safeRestoreAndRecovery.test.ts`, `tests/unit/backupView.test.tsx`.
+- **Acceptance:** First-time `on('populate')` seeds valid inactive metadata; deleting/corrupting `meta['restoreState']` later is **never** auto-recreated and fails closed; active barrier with missing/mismatched `activeRestoreId` or `activeSnapshotId` fails closed; unverified/failed snapshot cannot authorize restore; full 7-store export → modify/wipe → restore round-trip passes; Phase 2 error rolls back cleanly while preserving snapshot & keeping barrier active; Phase 3 failure does not advance `restoreGeneration` or clear barrier; replay restores original data and clears barrier only after Phase 3 + atomic finalization commit; absent `navigator.locks` disables restore/recovery while export still works; UI requires both checkbox and exact `REPLACE`.
 
-### Stage M6.3.3 — Coordination, 18 Write Paths & Regression
-- **Depends on:** M6.3.2 (`recoverySchema.ts` & `recoveryTypes.ts`).
-- **Create:**
-  - `src/data/coordination/ledgerCoordinator.ts` (`runCoordinatedMutation()`, `runExclusiveLedgerOperation()`, non-authoritative `localStorage` generation mirror, mounted generation tracking)
-  - `tests/integration/ledgerCoordinator.test.ts` (mock `LockManager` for shared/exclusive/`ifAvailable`, absent `navigator.locks`, `localStorage` cleared/corrupt tests)
-  - `tests/unit/coordinationCoverageAudit.test.ts` (static scan + behavioral barrier-rejection smoke test verifying all 18 write paths route through `runCoordinatedMutation()`)
+### Stage M6.3.3 — Extend Coordinator, Wire All 18 Write Paths & Regression
+- **Depends on:** M6.3.2 (**extends `src/data/coordination/ledgerCoordinator.ts`** — no second coordinator!).
 - **Modify:**
+  - `src/data/coordination/ledgerCoordinator.ts` (complete mounted-generation lifecycle hooks, repository integration defaults, and explicit non-reentrancy checks)
   - `src/data/database/schema.ts` (`ensureSeedCategories` accepts optional coordinator defaulting to real fail-closed coordinator; **schema `v2` unchanged**)
-  - `src/data/repositories/dexieRepositories.ts` (wrap all 17 write methods across Trip [2], Friend [6], Expense [5], Settlement [4]; in `DexieDatabaseHealthRepository.getHealthSnapshot()`, catch coordination refusal on the *optional* seed write so read-only counts & export keep working when blocked)
-  - `src/app/App.tsx` (wire single shared coordinator into all repositories)
+  - `src/data/repositories/dexieRepositories.ts` (wrap all 17 write methods: Trip [2], Friend [6], Expense [5], Settlement [4]; in `DexieDatabaseHealthRepository.getHealthSnapshot()`, catch coordination refusal on the *optional* seed write so read-only counts & export keep working when blocked)
+  - `src/app/App.tsx` (share the single `ledgerCoordinator` instance across all repositories and backup/recovery services)
   - Test isolation updates only: `tests/integration/database.test.ts`, `tests/integration/tripsAndFriends.test.ts`, `tests/integration/m3m5IntegrityHardening.test.ts`, `tests/integration/m3m5FinalConsistencyPatch.test.ts`, `tests/unit/tripsAndFriendsUi.test.tsx` (inject isolated disposable recovery DB coordinator per test DB name)
-- **Tests & acceptance:** All **21/21** M3–M5 integrity tests pass; `bun run test` passes; coordination audit fails CI if a synthetic uncoordinated write is added; missing/corrupt/unreadable `meta['restoreState']` or `activeRestore === true` or stale `restoreGeneration` rejects every ordinary write with zero DB mutation and never falls back to `localStorage`.
+- **Create:**
+  - `tests/integration/ledgerCoordinator.test.ts` (mock `LockManager` for shared/exclusive/`ifAvailable`, absent `navigator.locks`, `localStorage` cleared/corrupt, active/inactive ID consistency, missing metadata never auto-recreated)
+  - `tests/unit/coordinationCoverageAudit.test.ts` (static scan + behavioral barrier-rejection smoke test verifying all 18 write paths route through `runCoordinatedMutation()`)
+- **Tests & acceptance:** All **21/21** M3–M5 integrity tests pass; `bun run test` passes; coordination audit fails CI if an uncoordinated write is added; missing/corrupt/unreadable/inconsistent `meta['restoreState']`, `activeRestore === true`, or stale `restoreGeneration` rejects every ordinary write with zero DB mutation and never falls back to `localStorage`.
 
 ### Stage M6.3.4 — Final Acceptance
 - **Verify:** `bun run lint` (`tsc --noEmit`), `bun run typecheck:tests`, `bun run test`, `bun run test:integrity`, `bun run build`.
@@ -93,48 +120,49 @@
 
 ## 5. Minimal Dependency Sequence
 
-1. `M6.3.1` core backup/validation (independent, zero blast radius)
-2. Recovery DB + coordinator core (`recoveryTypes.ts`, `recoverySchema.ts`, `ledgerCoordinator.ts`)
-3. `M6.3.2` restore service + recovery replay + Backup UI
-4. `M6.3.3` wrap all 18 write paths + automated coverage audit + full regression
-5. `M6.3.4` final build/test/manual acceptance verification
+1. **M6.3.1:** Core backup, canonicalization, checksum, strict validator, importer (independent, zero blast radius)
+2. **M6.3.2 (Steps 1–3):** `recoveryTypes.ts` → `recoverySchema.ts` (`on('populate')` only) → **`src/data/coordination/ledgerCoordinator.ts`** foundation
+3. **M6.3.2 (Steps 4–6):** `restoreService.ts` → `BackupView.tsx` & `RecoveryStatusBanner.tsx` → `App.tsx` / `AppShell.tsx` wiring
+4. **M6.3.3:** Extend `src/data/coordination/ledgerCoordinator.ts` → wire all 18 write paths → automated coverage audit → full regression
+5. **M6.3.4:** Final build/test/manual acceptance verification
 
 ---
 
 ## 6. Essential Error Handling & Recovery Behaviour
 
-- **Export/read-only view:** Always allowed (even without `navigator.locks` or when recovery metadata is paused/unavailable) so users never lose access to external backup.
-- **Invalid/corrupt recovery DB or `meta['restoreState']`:** Fail closed — reject ordinary coordinated writes with:
+- **Export & read-only viewing:** Always allowed (even without `navigator.locks` or when recovery metadata is paused/unavailable) so users never lose external backup access.
+- **Missing, unreadable, invalid, or inconsistent recovery metadata (`meta['restoreState']`):** Never auto-recreate after initial `on('populate')`; never fall back to `localStorage`; reject ordinary coordinated writes with:
   > *"Changes are temporarily paused because Smart Split Bills could not verify recovery protection data. Your existing ledger has not been modified. Please refresh the app or export a backup before retrying."*
-  Never fall back to `localStorage` or silently reset metadata.
-- **Restore/recovery failure:** Zero partial production writes during Phase 2 rollback; no auto-rollback after commit; keep `activeRestore = true` and verified snapshot preserved; offer controlled **"Restore Pre-Restore Snapshot"** replay.
-- **Quota exhaustion (`QuotaExceededError`) during snapshot:** Cancel before Phase 2; production DB untouched; advise exporting an external backup first.
+- **Restore/recovery failure:** Zero partial production writes during Phase 2 rollback; no auto-rollback after commit; keep `activeRestore = true`, `activeRestoreId`, `activeSnapshotId`, and the verified snapshot preserved (`'FAILED'`); offer controlled **"Restore Pre-Restore Snapshot"** replay.
+- **Quota exhaustion (`QuotaExceededError`) during snapshot:** Cancel before setting barrier / Phase 2; production DB untouched; advise exporting an external backup first.
 
 ---
 
-## 7. Risks, Conflicts with M6.2 Rev 5 & Non-Simplifiable Safeguards
+## 7. Alignment with M6.2 Rev 5 (Preserved vs. Approved Lite Simplifications)
 
-### Conscious Conflicts with M6.2 Rev 5 (Authorized Simplifications)
-- **No `BroadcastChannel` / SW `clients.matchAll` discovery:** Removes active-client auto-blocking and close/reload broadcasts specified in Rev 5. Mitigated operationally by the mandatory close-other-instances checkbox and honestly disclosing that older/suspended/uncoordinated tabs cannot be detected automatically.
-- **No 6-boundary crash matrix or 8-state snapshot machine:** Collapsed to `'READY' | 'FAILED' | 'COMPLETED'` + `activeRestore` boolean. Slightly coarser crash diagnostics (crash right before vs. right after Phase 2 both land in `activeRestore === true`), with the same safe behavior: block writes and offer verified snapshot replay.
+### Explicitly Simplified (Owner-Approved Lite Direction)
+- No elaborate 6-boundary crash state machine (collapsed to `activeRestore` + valid IDs + snapshot `'READY' | 'FAILED' | 'COMPLETED'`).
+- No `BroadcastChannel` or Service Worker `clients.matchAll` client discovery (replaced operationally by mandatory close-other-tabs/PWAs confirmation + honest disclosure that older/suspended/uncoordinated tabs cannot always be detected).
+- No extra intermediate snapshot lifecycle states beyond `READY` / `FAILED` / `COMPLETED`.
 
-### Other Risks
+### Preserved M6.2 Rev 5 Requirements (Unchanged)
+- Full 7-store Dexie `v2` backup & recovery payloads preserving IDs, timestamps, currency settings, archived friends, and soft-deleted records.
+- `formatId: "smart-split-bills-backup"`, `backupSchemaVersion: 2`, `recoverySchemaVersion: 1`, `APP_VERSION = "0.0.0"`, Dexie schema `v2` (all four versions independent).
+- Strict schema (`additionalProperties: false`), canonical SHA-256 verification, legacy `v1` rejection, independent `OD-05` limits (25 MB / 100k total / 50k per store).
+- Full replacement only (no merge/selective restore), impact preview, *"Export Current Data First"*, typed `REPLACE`, close-other-instances confirmation, no claim of unconditional cross-tab safety.
+- Separate `smart-split-bills-recovery-db`, `on('populate')`-only initial seed, fail-closed recovery metadata policy (never fall back to `localStorage`, never auto-recreate missing/invalid metadata).
+- Named Web Lock `ssb-ledger-mutation`, fail closed without `navigator.locks` (disable replacement restore & recovery replay).
+- Single `'r'` 7-store snapshot + read-back verification before `READY`; verified snapshot survives failures; durable active-restore barrier with valid `activeRestoreId` & `activeSnapshotId`; atomic recovery DB finalization tx only after independent Phase 3 verification.
+- All 18 existing write paths wrapped in `runCoordinatedMutation()` + automated coverage audit test.
+- Zero changes to M3–M5 financial logic, dependencies, `package.json`, `bun.lock`, CI config, or Android workspace.
+
+### Remaining Risks
 - **No `ajv` installed:** Pure-TS validator avoids adding a dependency and CSP `new Function` issues.
-- **25 MB Android WebView memory (~3–5× heap):** Release intermediate JSON/strings promptly; verify on a real device in M6.3.4.
-- **`getHealthSnapshot()` side effect:** Must degrade gracefully to read-only counts if `ensureSeedCategories()` is blocked by coordinator.
-- **No local Git repo:** Cannot branch/commit/revert with Git in `/app/applet`.
-- **Single-origin shared quota:** Clearing site data or device loss wipes both `smart-split-bills-db` and `smart-split-bills-recovery-db`; external JSON backups remain essential.
-
-### Safeguards That CANNOT Safely Be Simplified
-1. **Fail closed when `navigator.locks` is unavailable** (disable replacement restore & recovery replay).
-2. **Fail closed on missing, unreadable, or invalid `meta['restoreState']`** (never fall back to `localStorage`).
-3. **Consistent single `'r'` 7-store snapshot + read-back count & SHA-256 verification** before Phase 2.
-4. **Durable `activeRestore` barrier committed before Phase 2** and **atomically cleared with `restoreGeneration += 1`** only after Phase 3 verification passes.
-5. **All 18 existing write paths wrapped in `runCoordinatedMutation()`** + automated audit test preventing future bypass.
-6. **Single 7-store atomic Dexie `'rw'` replacement transaction** + independent post-commit `calculateTripBalances` verification.
-7. **Strict validation (`additionalProperties: false`, SHA-256, reject `v1`, `OD-05` caps)** and explicit typed `REPLACE` + close-other-instances confirmation.
-8. **Zero changes** to Dexie schema `v2`, `APP_VERSION = "0.0.0"`, CI config, dependencies, or M3–M5 financial rules.
+- **25 MB Android WebView memory (~3–5× heap):** Release intermediate JSON/strings promptly; verify on real device in M6.3.4.
+- **`getHealthSnapshot()` side effect:** Degrade gracefully to read-only counts if `ensureSeedCategories()` is blocked by coordinator.
+- **No local Git repo:** Cannot branch/commit/revert locally via Git in `/app/applet`.
+- **Single-origin shared quota:** Clearing site data or device loss wipes both IndexedDB databases; external backups remain essential.
 
 ---
 
-**STOPPING HERE — awaiting owner review and separate authorization before starting Stage M6.3.1.**
+**STOPPING HERE — awaiting owner authorization before starting Stage M6.3.1.**
