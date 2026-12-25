@@ -93,3 +93,10 @@ All notable changes and milestone transitions are documented here. Format follow
 - Recorded owner-approved `APP_VERSION = "0.0.0"` dev-version policy (all four versions independent; `package.json` untouched).
 - Updated `docs/BACKUP_RESTORE.md`, `docs/DECISIONS_AND_ASSUMPTIONS.md`, `docs/ROADMAP.md`, and `docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md`.
 - Documentation-only: zero code, schema, migrations, dependencies, or tests modified. **M6.2 remains OPEN; M6.3 NOT STARTED — BLOCKED.**
+
+### Final Safety Corrections — M6.2 Rev 4 — 2026-12-25
+- Enforced **fail-closed policy** when `navigator.locks` is unavailable (disable replacement restore & recovery replay; no best-effort fallback).
+- Added **durable active-restore barrier** (`meta['restoreState']` with `activeRestoreId`, `activeRestoreStatus`, `activeSnapshotId`), atomic finalization transaction (generation bump + barrier clear + `POST_COMMIT_VERIFIED`), recovery replay/failure transitions, and 6-boundary crash analysis.
+- Clarified **precise cross-tab guarantee boundary** (applies to coordinated M6.3 tabs only; automated audit/test enforcing `runCoordinatedMutation()` across all 18 existing + future mutation paths).
+- Preserved owner-approved `OD-05`, `OD-09`, `APP_VERSION = "0.0.0"`, and Dexie `v2`.
+- Documentation-only: zero code, schema, migrations, dependencies, or tests modified. **M6.2 remains OPEN; M6.3 NOT STARTED — BLOCKED.**
