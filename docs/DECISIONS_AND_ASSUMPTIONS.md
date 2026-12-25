@@ -1,6 +1,6 @@
 # Decisions and Assumptions Register — Smart Split Bills (Web-First)
 
-**Status:** M0–M5 Formally Closed | M6.1 Formally Approved & Closed | **M6.2 Rev 2 — Awaiting Final Owner Review & Approval (M6.3 NOT STARTED — BLOCKED)**
+**Status:** M0–M5 Formally Closed | M6.1 Formally Approved & Closed | **M6.2 Rev 3 — OPEN, Awaiting Final Owner Approval (M6.3 NOT STARTED — BLOCKED)**
 
 ---
 
@@ -78,13 +78,13 @@ Formally approved by the Product Owner on **2026-12-24** during M0 formal sign-o
 |---|---|---|---|---|
 | **M6.2-OD-01** | Missing or invalid SHA-256 integrity metadata | **Retained Policy** | **Hard reject** before any DB mutation; clearly state checksum detects corruption only, not authenticity. | Exact error copy & canonical serializer implementation. |
 | **M6.2-OD-02** | Legacy `backup-format-v1` (M0 6-store) files | **Retained Policy** | **Explicitly reject** with clear unsupported-format message; keep `backup-format-v1.schema.json` frozen. No silent migration. | — |
-| **M6.2-OD-03** | Backup `appVersion` source (`package.json` is `"0.0.0"`) | **Revised Policy (Owner Review)** | Use a reliable build-time `APP_VERSION` reflecting the **actual application release version**. **No arbitrary bump** (e.g., no `"0.6.0"` bump solely for backup metadata). Independent of backup schema & Dexie versions. | Owner confirms actual release version policy; Vite `define` wiring in M6.3. |
+| **M6.2-OD-03** | Backup `appVersion` source (`package.json` is `"0.0.0"`) | **OWNER APPROVED Clarification** | Use actual current package version (**`"0.0.0"`**) as dev build version until a genuine release version is assigned. **Do not invent `"0.6.0"`** or arbitrary bumps. Independent of `backupSchemaVersion`, `recoverySchemaVersion`, and Dexie schema version. | Vite `define` wiring in M6.3 (no `package.json` edit now). |
 | **M6.2-OD-04** | Unknown extra JSON fields | **Retained Policy** | **Strictly reject** (`additionalProperties: false`) at all levels. | — |
 | **M6.2-OD-05** | Backup size & record-count limits | **OWNER APPROVED (Option A)** | **25 MB** max file size; **100,000** max total records; **50,000** max records per individual store (independent checks). | Exact byte/count formatting in UI errors. |
 | **M6.2-OD-06** | Destructive confirmation phrase | **Retained Policy** | Require user to type **`REPLACE`** exactly before destructive restoration. | Accessible dialog styling. |
-| **M6.2-OD-07** | Post-restore application refresh | **Retained Policy** | **Full page reload** (`window.location.reload()`) after Phase 3 verification succeeds. | Reload trigger UX (immediate vs. button + short countdown). |
-| **M6.2-OD-08** | Cross-tab restore safety | **Strengthened Policy** | Warn manager to close other tabs + best-effort **`BroadcastChannel`** reload notice + **stale-state detection** on tab visibility/focus/pageshow via tiny `localStorage` restore generation token. | Optional `navigator.locks` mutual-exclusion hint during restore. |
-| **M6.2-OD-09** | Pre-restore recovery snapshot | **OWNER APPROVED (Option A)** | Automatically create & validate a **temporary local pre-restore recovery snapshot** of all 7 Dexie v2 stores immediately before Phase 2 replacement; cancel restore if snapshot fails; never delete before Phase 3 verification succeeds. | Separate recovery DB (`smart-split-bills-recovery-db`) vs. retention grace period & cleanup prompt UX. |
+| **M6.2-OD-07** | Post-restore application refresh | **Retained Policy** | **Full page reload** (`window.location.reload()`) after Phase 3 verification succeeds. | Reload trigger UX. |
+| **M6.2-OD-08** | Cross-tab write safety | **Rev 3 Refined Policy** | Pre-restore close-other-tabs warning + Web Locks (`'ssb-ledger-mutation'`: **shared** for ordinary mutations, **exclusive** for restore/recovery) + authoritative `restoreGeneration` in recovery DB `meta` (mirrored to `localStorage`) + best-effort `BroadcastChannel` + `visibilitychange`/`focus`/`pageshow` stale detection. Fallback documented if Web Locks unavailable. | Wrap all 18 repository/seeding write paths in `runCoordinatedMutation()` during M6.3. |
+| **M6.2-OD-09** | Pre-restore recovery snapshot | **OWNER APPROVED (Option A)** | Separate recovery DB (`smart-split-bills-recovery-db`) capturing consistent 7-store `'r'` snapshot with independent `recoveryFormatId` / `recoverySchemaVersion: 1`, SHA-256 excluding mutable `status`/`statusUpdatedAt`, read-back verification before `READY`, retained until Phase 3 passes. | Exact `POST_COMMIT_VERIFIED` cleanup grace period & startup banner copy in M6.3. |
 
-*Note: Production Dexie schema remains strictly **`v2`**; `backupSchemaVersion: 2` and `APP_VERSION` remain independent.*
+*Note: All four versions remain independent — `APP_VERSION` (`"0.0.0"`), `backupSchemaVersion` (`2`), `recoverySchemaVersion` (`1`), and production Dexie schema version (`2`).*
 

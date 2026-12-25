@@ -85,3 +85,11 @@ All notable changes and milestone transitions are documented here. Format follow
 - Strengthened cross-tab safety (`OD-08`): pre-restore warning, best-effort `BroadcastChannel`, visibility/focus/pageshow stale-state detection via `localStorage` restore generation token, and optional Web Locks evaluation.
 - Updated `docs/BACKUP_RESTORE.md`, `docs/DECISIONS_AND_ASSUMPTIONS.md`, `docs/ROADMAP.md`, and `docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md`.
 - Documentation-only: zero code, schema, migrations, dependencies, or tests modified. **M6.2 remains open; M6.3 NOT STARTED.**
+
+### Refined Design — M6.2 Rev 3 (Final Technical Refinements) — 2026-12-25
+- Reassessed `OD-08` cross-tab write safety: shared/exclusive Web Locks (`'ssb-ledger-mutation'`), verified 18 repository/seeding write paths scoped for M6.3 `runCoordinatedMutation()`, authoritative `restoreGeneration` in recovery DB `meta` mirrored to `localStorage`, and explicit fallback where Web Locks is unavailable.
+- Specified consistent 7-store `'r'` capture protocol and `READY` durability gate for `smart-split-bills-recovery-db`.
+- Defined independent temporary recovery snapshot envelope (`recoveryFormatId`, `recoverySchemaVersion: 1`, SHA-256 excluding mutable `status`/`statusUpdatedAt`).
+- Recorded owner-approved `APP_VERSION = "0.0.0"` dev-version policy (all four versions independent; `package.json` untouched).
+- Updated `docs/BACKUP_RESTORE.md`, `docs/DECISIONS_AND_ASSUMPTIONS.md`, `docs/ROADMAP.md`, and `docs/reports/M6_2_BACKUP_FORMAT_DESIGN_REPORT.md`.
+- Documentation-only: zero code, schema, migrations, dependencies, or tests modified. **M6.2 remains OPEN; M6.3 NOT STARTED — BLOCKED.**
