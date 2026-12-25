@@ -1,4 +1,8 @@
 import type {
+  BackupEnvelopeV2,
+  BackupImportResult,
+} from '../../domain/backup/backupV2Types';
+import type {
   BackupEnvelopeV1,
   Category,
   EntityId,
@@ -108,6 +112,17 @@ export interface BackupRepository {
   exportAll(appVersion: string): Promise<BackupEnvelopeV1>;
   exportTrip(tripId: EntityId, appVersion: string): Promise<BackupEnvelopeV1>;
   restoreAllAtomic(payload: BackupEnvelopeV1): Promise<void>;
+}
+
+/**
+ * M6.3 Backup Format v2 contract (full-app only; no merge or single-trip restore in M6 MVP).
+ * M6.3.1 implements read-only export and validation/import preparation only;
+ * destructive restore remains unimplemented until M6.3.3 after M6.3.2 coordination passes.
+ */
+export interface BackupRepositoryV2 {
+  exportAll(): Promise<BackupEnvelopeV2>;
+  prepareImportFromFile(file: File): Promise<BackupImportResult>;
+  prepareImportFromText(rawText: string, declaredByteSize?: number): Promise<BackupImportResult>;
 }
 
 export interface DatabaseTableCounts {
