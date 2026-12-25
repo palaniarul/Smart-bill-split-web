@@ -133,3 +133,12 @@ All notable changes and milestone transitions are documented here. Format follow
 - Added `#/backup` Backup & Restore screen (`src/features/backup/BackupView.tsx`) wired through `src/app/App.tsx` and `src/app/AppShell.tsx`, supporting read-only backup export, Web Locks unavailable disabled state, recovery replay, strict validation display, 7-store Current vs Backup preview, `"Export Current Data First"` reminder, close-other-tabs disclosure/acknowledgment, and exact typed `REPLACE` confirmation.
 - Added `tests/integration/safeRestoreAndRecovery.test.ts` (6 tests), `tests/unit/backupUiContracts.test.ts` (3 SSR + static contract tests), and extended `tests/unit/coordinationCoverageAudit.test.ts` to keep ordinary mutations strictly at 18 while validating `restoreService.ts` uses `runExclusiveLedgerOperation` across its 4 `'rw'` transactions.
 - Saved completion report at `docs/reports/M6_3_3_SAFE_RESTORE_AND_BACKUP_UI_REPORT.md`. **Awaiting owner review. M6 is NOT claimed complete; M6.3.4 has NOT started.**
+
+### Closed — M6.3.3 Safe Restore & Backup UI — 2026-12-25
+- Owner formally closed **M6.3.3** following the recovery replay validation audit (`docs/reports/M6_3_3_RECOVERY_REPLAY_AUDIT_REPORT.md`) and synthetic `BackupEnvelopeV2` integrity audit (`docs/reports/M6_3_3_SYNTHETIC_ENVELOPE_INTEGRITY_AUDIT_REPORT.md`).
+
+### Audited — M6.3.4 Final Acceptance — 2026-12-25
+- Completed read-only M6 final acceptance audit covering M6.1–M6.3.3, automated verification (`lint`, `typecheck:tests`, 9/9 focused M6 suites = 53/53 tests, `test:integrity` = 21/21 tests, `build` = 1.19s, full `bun run test` = 19/21 suites & 119/119 executed tests with 2 pre-existing `@testing-library/react` import failures), security & data-safety audit, 18-path mutation coverage verification, and Dexie `v2` / `package.json` / `bun.lock` confirmation.
+- Saved acceptance report at `docs/reports/M6_3_4_FINAL_ACCEPTANCE_REPORT.md` with recommendation **`ACCEPT M6`** (awaiting explicit owner sign-off; **M6 not yet formally closed; M7 NOT started**).
+- Documentation-only change: zero source, test, schema, dependency, Android, or CI files modified.
+
