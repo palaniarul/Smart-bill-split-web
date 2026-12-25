@@ -7,9 +7,11 @@ const SW_SOURCE = readFileSync(resolve(process.cwd(), 'public/sw.js'), 'utf-8');
 
 interface MockSwEnv {
   listeners: Map<string, (event: unknown) => void>;
+  cacheAddAll: ReturnType<typeof vi.fn>;
   cachePut: ReturnType<typeof vi.fn>;
   cacheDelete: ReturnType<typeof vi.fn>;
   cacheMatch: ReturnType<typeof vi.fn>;
+  skipWaiting: ReturnType<typeof vi.fn>;
   fetchMock: ReturnType<typeof vi.fn>;
 }
 
@@ -19,11 +21,12 @@ function loadServiceWorker(initialCacheKeys: string[] = []): MockSwEnv {
   const cacheDelete = vi.fn(async () => true);
   const cacheMatch = vi.fn(async () => undefined);
   const cacheAddAll = vi.fn(async () => undefined);
+  const skipWaiting = vi.fn(async () => undefined);
   const fetchMock = vi.fn();
 
   const selfMock = {
     location: { origin: 'https://smart-split-bills.example' },
-    skipWaiting: vi.fn(async () => undefined),
+    skipWaiting,
     clients: { claim: vi.fn(async () => undefined) },
     addEventListener: (type: string, handler: (event: unknown) => void) => {
       listeners.set(type, handler);
@@ -46,7 +49,7 @@ function loadServiceWorker(initialCacheKeys: string[] = []): MockSwEnv {
   });
   vm.runInContext(SW_SOURCE, context);
 
-  return { listeners, cachePut, cacheDelete, cacheMatch, fetchMock };
+  return { listeners, cacheAddAll, cachePut, cacheDelete, cacheMatch, skipWaiting, fetchMock };
 }
 
 function makeResponse(status = 200, headers: Record<string, string> = {}): Response {
@@ -62,10 +65,39 @@ describe('M1 service worker security & caching audit (public/sw.js)', () => {
     expect(executableSource).not.toMatch(/\bdexie\b/i);
   });
 
+  it('defers skipWaiting during install and activates only on explicit SKIP_WAITING message', async () => {
+    const env = loadServiceWorker();
+    let settled: Promise<unknown> | undefined;
+    env.listeners.get('install')?.({
+      waitUntil: (promise: Promise<unknown>) => {
+        settled = promise;
+      },
+    });
+    await settled;
+
+    expect(env.cacheAddAll).toHaveBeenCalledTimes(1);
+    expect(env.cacheAddAll.mock.calls[0]?.[0]).toEqual(
+      expect.arrayContaining([
+        './pwa-192x192.png',
+        './pwa-512x512.png',
+        './pwa-maskable-512x512.png',
+        './apple-touch-icon.png',
+      ]),
+    );
+    expect(env.skipWaiting).not.toHaveBeenCalled();
+
+    env.listeners.get('message')?.({ data: { type: 'OTHER' } });
+    expect(env.skipWaiting).not.toHaveBeenCalled();
+
+    env.listeners.get('message')?.({ data: { type: 'SKIP_WAITING' } });
+    expect(env.skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
   it('cleans only old smart-split-bills-shell-* caches and preserves unrelated caches', async () => {
     const env = loadServiceWorker([
       'smart-split-bills-shell-v0',
       'smart-split-bills-shell-v1',
+      'smart-split-bills-shell-v2',
       'other-app-cache-v1',
     ]);
     let settled: Promise<unknown> | undefined;
@@ -76,8 +108,10 @@ describe('M1 service worker security & caching audit (public/sw.js)', () => {
     });
     await settled;
 
-    expect(env.cacheDelete).toHaveBeenCalledTimes(1);
+    expect(env.cacheDelete).toHaveBeenCalledTimes(2);
     expect(env.cacheDelete).toHaveBeenCalledWith('smart-split-bills-shell-v0');
+    expect(env.cacheDelete).toHaveBeenCalledWith('smart-split-bills-shell-v1');
+    expect(env.cacheDelete).not.toHaveBeenCalledWith('smart-split-bills-shell-v2');
     expect(env.cacheDelete).not.toHaveBeenCalledWith('other-app-cache-v1');
   });
 

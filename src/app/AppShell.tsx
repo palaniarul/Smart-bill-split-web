@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   ArrowLeftRight,
   BarChart3,
   Database,
   HardDrive,
   Receipt,
+  RefreshCw,
   Scale,
   ShieldAlert,
   WalletCards,
 } from 'lucide-react';
+import { RECOVERY_METADATA_PAUSED_MESSAGE } from '../domain/backup/recoveryTypes';
 import type { Settlement } from '../domain/entities/types';
 import type {
   CategoryRepository,
@@ -18,17 +20,31 @@ import type {
   SettlementRepository,
   TripRepository,
 } from '../data/repositories/interfaces';
-import { BackupView, type BackupUiService } from '../features/backup/BackupView';
+import type { BackupUiService } from '../features/backup/BackupView';
 import {
   RecoveryStatusBanner,
   type RecoveryBannerStatus,
 } from '../features/backup/RecoveryStatusBanner';
-import { BalancesView } from '../features/balances/BalancesView';
-import { ExpensesView } from '../features/expenses/ExpensesView';
-import { ReportsView } from '../features/reports/ReportsView';
-import { SettlementsView } from '../features/settlements/SettlementsView';
 import { TripsAndFriendsView } from '../features/trips/TripsAndFriendsView';
 import { APP_ROUTES, resolveHashRoute, type RouteDefinition, type RouteKey } from './routes';
+
+const LazyBackupView = lazy(() =>
+  import('../features/backup/BackupView').then((mod) => ({ default: mod.BackupView })),
+);
+const LazyBalancesView = lazy(() =>
+  import('../features/balances/BalancesView').then((mod) => ({ default: mod.BalancesView })),
+);
+const LazyExpensesView = lazy(() =>
+  import('../features/expenses/ExpensesView').then((mod) => ({ default: mod.ExpensesView })),
+);
+const LazyReportsView = lazy(() =>
+  import('../features/reports/ReportsView').then((mod) => ({ default: mod.ReportsView })),
+);
+const LazySettlementsView = lazy(() =>
+  import('../features/settlements/SettlementsView').then((mod) => ({
+    default: mod.SettlementsView,
+  })),
+);
 
 const ROUTE_ICONS: Readonly<Record<RouteKey, ReactNode>> = {
   trips: <WalletCards className="h-5 w-5" aria-hidden="true" />,
@@ -49,6 +65,8 @@ export interface AppShellProps {
   readonly loadTripSettlements?: (tripId: string) => Promise<readonly Settlement[]>;
   readonly backupService?: BackupUiService;
   readonly initialHash?: string;
+  readonly swUpdateAvailable?: boolean;
+  readonly onApplySwUpdate?: () => void;
 }
 
 type DbStatus =
@@ -66,6 +84,8 @@ export function AppShell({
   loadTripSettlements,
   backupService,
   initialHash,
+  swUpdateAvailable = false,
+  onApplySwUpdate,
 }: AppShellProps): ReactNode {
   const [hash, setHash] = useState<string>(() => initialHash ?? window.location.hash);
   const [dbStatus, setDbStatus] = useState<DbStatus>({ state: 'loading' });
@@ -119,8 +139,7 @@ export function AppShell({
       .catch(() => {
         setRecoveryStatus({
           kind: 'metadata_unavailable',
-          message:
-            'Changes are temporarily paused because Smart Split Bills could not verify recovery protection data. Your existing ledger has not been modified. Please refresh the app or export a backup before retrying.',
+          message: RECOVERY_METADATA_PAUSED_MESSAGE,
         });
       });
   }, [backupService]);
@@ -165,7 +184,7 @@ export function AppShell({
           </div>
           <div>
             <p className="text-sm font-semibold leading-tight text-slate-900">Smart Split Bills</p>
-            <p className="text-xs text-slate-500">M5 Settlements &amp; Reports</p>
+            <p className="text-xs text-slate-500">Offline-first trip ledger</p>
           </div>
         </div>
         <nav aria-label="Primary navigation" className="flex-1 space-y-1 p-3">
@@ -200,7 +219,7 @@ export function AppShell({
       </aside>
 
       {/* Main content area */}
-      <div className="flex min-w-0 flex-1 flex-col pb-20 md:pb-0">
+      <div className="flex min-w-0 flex-1 flex-col pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0">
         <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur md:px-8">
           <div className="flex items-center gap-3 md:hidden">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-700 text-xs font-bold text-white">
@@ -239,6 +258,29 @@ export function AppShell({
               }
             }}
           />
+
+          {/* Optional service worker update prompt (user-triggered to prevent silent tab skew) */}
+          {swUpdateAvailable && onApplySwUpdate && (
+            <div
+              role="status"
+              className="mb-6 flex flex-col gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4 text-xs text-brand-950 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex items-start gap-2.5">
+                <RefreshCw className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" aria-hidden="true" />
+                <p>
+                  <strong>Update ready:</strong> A newer version of Smart Split Bills is available.
+                  Reload when you finish editing to keep all open tabs on the same version.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onApplySwUpdate}
+                className="min-h-[48px] shrink-0 rounded-xl bg-brand-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-800"
+              >
+                Reload to Update
+              </button>
+            </div>
+          )}
 
           {/* Storage honesty notice */}
           <div
@@ -286,70 +328,110 @@ export function AppShell({
                 friendRepository &&
                 categoryRepository &&
                 expenseRepository ? (
-                <ExpensesView
-                  tripRepository={tripRepository}
-                  friendRepository={friendRepository}
-                  categoryRepository={categoryRepository}
-                  expenseRepository={expenseRepository}
-                  subView={resolved.expensesSubView ?? { kind: 'list' }}
-                  onNavigateHash={navigateHash}
-                  onDataChanged={refreshHealthSnapshot}
-                />
+                <Suspense
+                  fallback={
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                      Loading view…
+                    </div>
+                  }
+                >
+                  <LazyExpensesView
+                    tripRepository={tripRepository}
+                    friendRepository={friendRepository}
+                    categoryRepository={categoryRepository}
+                    expenseRepository={expenseRepository}
+                    subView={resolved.expensesSubView ?? { kind: 'list' }}
+                    onNavigateHash={navigateHash}
+                    onDataChanged={refreshHealthSnapshot}
+                  />
+                </Suspense>
               ) : resolved.route.key === 'balances' &&
                 tripRepository &&
                 friendRepository &&
                 expenseRepository ? (
-                <BalancesView
-                  tripRepository={tripRepository}
-                  friendRepository={friendRepository}
-                  expenseRepository={expenseRepository}
-                  loadTripSettlements={
-                    loadTripSettlements ??
-                    (settlementRepository
-                      ? (tripId) => settlementRepository.listByTrip(tripId, true)
-                      : undefined)
+                <Suspense
+                  fallback={
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                      Loading view…
+                    </div>
                   }
-                  subView={resolved.balancesSubView ?? { kind: 'list' }}
-                  onNavigateHash={navigateHash}
-                />
+                >
+                  <LazyBalancesView
+                    tripRepository={tripRepository}
+                    friendRepository={friendRepository}
+                    expenseRepository={expenseRepository}
+                    loadTripSettlements={
+                      loadTripSettlements ??
+                      (settlementRepository
+                        ? (tripId) => settlementRepository.listByTrip(tripId, true)
+                        : undefined)
+                    }
+                    subView={resolved.balancesSubView ?? { kind: 'list' }}
+                    onNavigateHash={navigateHash}
+                  />
+                </Suspense>
               ) : resolved.route.key === 'settlements' &&
                 tripRepository &&
                 friendRepository &&
                 expenseRepository &&
                 settlementRepository ? (
-                <SettlementsView
-                  tripRepository={tripRepository}
-                  friendRepository={friendRepository}
-                  expenseRepository={expenseRepository}
-                  settlementRepository={settlementRepository}
-                  subView={resolved.settlementsSubView ?? { kind: 'list' }}
-                  onNavigateHash={navigateHash}
-                  onDataChanged={refreshHealthSnapshot}
-                />
+                <Suspense
+                  fallback={
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                      Loading view…
+                    </div>
+                  }
+                >
+                  <LazySettlementsView
+                    tripRepository={tripRepository}
+                    friendRepository={friendRepository}
+                    expenseRepository={expenseRepository}
+                    settlementRepository={settlementRepository}
+                    subView={resolved.settlementsSubView ?? { kind: 'list' }}
+                    onNavigateHash={navigateHash}
+                    onDataChanged={refreshHealthSnapshot}
+                  />
+                </Suspense>
               ) : resolved.route.key === 'reports' &&
                 tripRepository &&
                 friendRepository &&
                 categoryRepository &&
                 expenseRepository &&
                 settlementRepository ? (
-                <ReportsView
-                  tripRepository={tripRepository}
-                  friendRepository={friendRepository}
-                  categoryRepository={categoryRepository}
-                  expenseRepository={expenseRepository}
-                  settlementRepository={settlementRepository}
-                  subView={resolved.reportsSubView ?? { kind: 'list' }}
-                  onNavigateHash={navigateHash}
-                />
+                <Suspense
+                  fallback={
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                      Loading view…
+                    </div>
+                  }
+                >
+                  <LazyReportsView
+                    tripRepository={tripRepository}
+                    friendRepository={friendRepository}
+                    categoryRepository={categoryRepository}
+                    expenseRepository={expenseRepository}
+                    settlementRepository={settlementRepository}
+                    subView={resolved.reportsSubView ?? { kind: 'list' }}
+                    onNavigateHash={navigateHash}
+                  />
+                </Suspense>
               ) : resolved.route.key === 'backup' && backupService ? (
-                <BackupView
-                  service={backupService}
-                  recoveryStatus={recoveryStatus}
-                  onRecoveryStatusChange={() => {
-                    refreshRecoveryStatus();
-                    refreshHealthSnapshot();
-                  }}
-                />
+                <Suspense
+                  fallback={
+                    <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+                      Loading view…
+                    </div>
+                  }
+                >
+                  <LazyBackupView
+                    service={backupService}
+                    recoveryStatus={recoveryStatus}
+                    onRecoveryStatusChange={() => {
+                      refreshRecoveryStatus();
+                      refreshHealthSnapshot();
+                    }}
+                  />
+                </Suspense>
               ) : (
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -363,9 +445,8 @@ export function AppShell({
                   </p>
                   {resolved.route.key !== 'trips' && (
                     <p className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-500">
-                      <strong>Current scope (M5):</strong> Trips, friends, expenses, balances,
-                      settlements, and reports are active. Versioned JSON backup and restore arrive
-                      in M6.
+                      <strong>Offline-first MVP:</strong> Trips, friends, expenses, balances,
+                      settlements, reports, and verified Backup Format v2 export/restore are active.
                     </p>
                   )}
                 </section>
@@ -454,7 +535,7 @@ export function AppShell({
       {/* Mobile bottom navigation */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-20 flex border-t border-slate-200 bg-white md:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 flex border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden"
       >
         {APP_ROUTES.map((route) => {
           const isActive = activeKey === route.key;

@@ -49,6 +49,10 @@ describe('M1/M2 AppShell, navigation, 404, and ErrorBoundary', () => {
       kind: 'not_found',
       rawHash: '#/unknown',
     });
+    expect(resolveHashRoute('#/trips/%E0%A4%A')).toMatchObject({
+      kind: 'not_found',
+      rawHash: '#/trips/%E0%A4%A',
+    });
   });
 
   it('renders local storage disclaimer and live v2 database health snapshot', async () => {

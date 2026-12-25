@@ -28,5 +28,5 @@ jobs:
       - name: Build production bundle
         run: bun run build
 
-      - name: Run M3–M5 integration tests
-        run: bun run test:integrity
+      - name: Run full test suite (unit, UI, M3–M6 integration & coordination audit)
+        run: bun run test

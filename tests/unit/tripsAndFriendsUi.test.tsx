@@ -2,6 +2,8 @@ import Dexie from 'dexie';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AppShell } from '../../src/app/AppShell';
+import { createLedgerCoordinator } from '../../src/data/coordination/ledgerCoordinator';
+import { createRecoveryDatabase } from '../../src/data/database/recoverySchema';
 import { createDatabase } from '../../src/data/database/schema';
 import {
   DexieDatabaseHealthRepository,
@@ -9,15 +11,24 @@ import {
   DexieTripRepository,
 } from '../../src/data/repositories/dexieRepositories';
 
-const createdDbNames: string[] = [];
+const createdDbs: Array<{ name: string; close: () => void }> = [];
+
+function createIsolatedHarness() {
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const dbName = `ssb-ui-test-${suffix}`;
+  const recDbName = `ssb-ui-rec-${suffix}`;
+  const db = createDatabase(dbName);
+  const recDb = createRecoveryDatabase(recDbName);
+  createdDbs.push(db, recDb);
+  const coordinator = createLedgerCoordinator({ recoveryDb: recDb });
+  const healthRepo = new DexieDatabaseHealthRepository(db, coordinator);
+  const tripRepo = new DexieTripRepository(db, coordinator);
+  const friendRepo = new DexieFriendRepository(db, coordinator);
+  return { db, recDb, coordinator, healthRepo, tripRepo, friendRepo };
+}
 
 function setupHarness(initialHash = '#/trips') {
-  const dbName = `ssb-ui-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  createdDbNames.push(dbName);
-  const db = createDatabase(dbName);
-  const healthRepo = new DexieDatabaseHealthRepository(db);
-  const tripRepo = new DexieTripRepository(db);
-  const friendRepo = new DexieFriendRepository(db);
+  const { db, recDb, coordinator, healthRepo, tripRepo, friendRepo } = createIsolatedHarness();
 
   const view = render(
     <AppShell
@@ -28,14 +39,16 @@ function setupHarness(initialHash = '#/trips') {
     />,
   );
 
-  return { db, tripRepo, friendRepo, ...view };
+  return { db, recDb, coordinator, tripRepo, friendRepo, ...view };
 }
 
 afterEach(async () => {
   window.location.hash = '';
-  while (createdDbNames.length > 0) {
-    const name = createdDbNames.pop();
-    if (name) {
+  while (createdDbs.length > 0) {
+    const handle = createdDbs.pop();
+    if (handle) {
+      const name = handle.name;
+      handle.close();
       await Dexie.delete(name);
     }
   }
@@ -157,12 +170,7 @@ describe('M2 Trips & Friends UI workflows', () => {
   });
 
   it('links one active friend across trips and excludes archived friends from new trip selection', async () => {
-    const dbName = `ssb-ui-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    createdDbNames.push(dbName);
-    const db = createDatabase(dbName);
-    const healthRepo = new DexieDatabaseHealthRepository(db);
-    const tripRepo = new DexieTripRepository(db);
-    const friendRepo = new DexieFriendRepository(db);
+    const { db, recDb, healthRepo, tripRepo, friendRepo } = createIsolatedHarness();
 
     const trip1 = await tripRepo.create({ name: 'Goa' });
     const trip2 = await tripRepo.create({ name: 'Manali' });
@@ -192,12 +200,15 @@ describe('M2 Trips & Friends UI workflows', () => {
     fireEvent.change(select, { target: { value: active.id } });
     fireEvent.click(screen.getByRole('button', { name: /add to trip/i }));
 
+    await waitFor(async () => {
+      expect(await friendRepo.listTripsForFriend(active.id)).toHaveLength(2);
+    });
     expect(await screen.findByText('Diya')).toBeVisible();
-    expect(await friendRepo.listTripsForFriend(active.id)).toHaveLength(2);
     expect(await friendRepo.listAll()).toHaveLength(2);
     // Keep TS happy referencing trip2
     expect(trip2.name).toBe('Manali');
 
     db.close();
+    recDb.close();
   });
 });

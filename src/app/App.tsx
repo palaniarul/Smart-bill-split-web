@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   buildBackupFilename,
   exportBackupV2,
@@ -97,7 +97,101 @@ const defaultBackupService: BackupUiService = {
   },
 };
 
+function useServiceWorkerUpdate(): {
+  readonly updateAvailable: boolean;
+  readonly applyUpdate: () => void;
+} {
+  const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
+  const reloadTriggeredRef = useRef(false);
+
+  useEffect(() => {
+    if (!import.meta.env.PROD || !('serviceWorker' in navigator)) {
+      return;
+    }
+
+    let cancelled = false;
+    let registrationRef: ServiceWorkerRegistration | null = null;
+    let trackedInstalling: ServiceWorker | null = null;
+
+    const onInstallingStateChange = (): void => {
+      if (
+        !cancelled &&
+        trackedInstalling &&
+        trackedInstalling.state === 'installed' &&
+        navigator.serviceWorker.controller
+      ) {
+        setWaitingWorker(trackedInstalling);
+      }
+    };
+
+    const onUpdateFound = (): void => {
+      const installing = registrationRef?.installing;
+      if (!installing) return;
+      if (trackedInstalling) {
+        trackedInstalling.removeEventListener('statechange', onInstallingStateChange);
+      }
+      trackedInstalling = installing;
+      trackedInstalling.addEventListener('statechange', onInstallingStateChange);
+    };
+
+    const onControllerChange = (): void => {
+      if (reloadTriggeredRef.current) {
+        window.location.reload();
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+
+    const register = (): void => {
+      void navigator.serviceWorker
+        .register('./sw.js')
+        .then((registration) => {
+          if (cancelled) return;
+          registrationRef = registration;
+          if (registration.waiting && navigator.serviceWorker.controller) {
+            setWaitingWorker(registration.waiting);
+          }
+          registration.addEventListener('updatefound', onUpdateFound);
+        })
+        .catch((error: unknown) => {
+          console.warn('Service worker registration skipped:', error);
+        });
+    };
+
+    if (document.readyState === 'complete') {
+      register();
+    } else {
+      window.addEventListener('load', register, { once: true });
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('load', register);
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      if (registrationRef) {
+        registrationRef.removeEventListener('updatefound', onUpdateFound);
+      }
+      if (trackedInstalling) {
+        trackedInstalling.removeEventListener('statechange', onInstallingStateChange);
+      }
+    };
+  }, []);
+
+  const applyUpdate = useCallback((): void => {
+    if (!waitingWorker) return;
+    reloadTriggeredRef.current = true;
+    waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+  }, [waitingWorker]);
+
+  return {
+    updateAvailable: waitingWorker !== null,
+    applyUpdate,
+  };
+}
+
 export function App(): ReactNode {
+  const swUpdate = useServiceWorkerUpdate();
+
   return (
     <ErrorBoundary>
       <AppShell
@@ -109,6 +203,8 @@ export function App(): ReactNode {
         settlementRepository={defaultSettlementRepo}
         loadTripSettlements={loadTripSettlements}
         backupService={defaultBackupService}
+        swUpdateAvailable={swUpdate.updateAvailable}
+        onApplySwUpdate={swUpdate.applyUpdate}
       />
     </ErrorBoundary>
   );

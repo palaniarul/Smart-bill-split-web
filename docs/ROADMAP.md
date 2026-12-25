@@ -1,6 +1,6 @@
 # Development Roadmap — Smart Split Bills (Web-First)
 
-**Status:** M0–M5 Closed | M6.1 Closed | M6.2 CLOSED (Rev 5 Approved 2026-12-25) | **M6.3.1–M6.3.3 Closed | M6.3.4 Complete (Awaiting Owner Sign-Off for M6 Closure)**  
+**Status:** M0–M6 Formally Closed (2026-12-25) | **M7.1–M7.4 Automated Hardening Complete (Awaiting Owner Review; M7.5 Android & M7.6 Manual/Device Pending)**  
 Every milestone ends with a Markdown report under `docs/reports/` and requires owner review before starting the next milestone.
 
 ---
@@ -90,7 +90,7 @@ Every milestone ends with a Markdown report under `docs/reports/` and requires o
   - **M6.3.1 — Core Backup & Validation:** **Formally Closed (2026-12-25).** See [docs/reports/M6_3_1_CORE_BACKUP_AND_VALIDATION_REPORT.md](reports/M6_3_1_CORE_BACKUP_AND_VALIDATION_REPORT.md) and [docs/reports/M6_3_1_OWNER_REVIEW_CORRECTION_REPORT.md](reports/M6_3_1_OWNER_REVIEW_CORRECTION_REPORT.md).
   - **M6.3.2 — Recovery Foundation & Complete Coordination:** **Formally Closed (2026-12-25).** Separate `smart-split-bills-recovery-db` (v1, `on('populate')`-only), canonical `src/data/coordination/ledgerCoordinator.ts` (`ssb-ledger-mutation`), all 18 ordinary production mutation paths wrapped, hardened direct Dexie mutation audit passing. See [docs/reports/M6_3_2_RECOVERY_AND_COORDINATION_REPORT.md](reports/M6_3_2_RECOVERY_AND_COORDINATION_REPORT.md) and [docs/reports/M6_3_2_AUDIT_HARDENING_REPORT.md](reports/M6_3_2_AUDIT_HARDENING_REPORT.md).
   - **M6.3.3 — Safe Restore & Backup UI:** **Formally Closed (2026-12-25).** Full-replacement restore service (`src/data/backup/restoreService.ts`) with verified pre-restore recovery snapshot (`READY` / `FAILED` / `COMPLETED`), durable active-restore barrier, single atomic 7-store production replacement, independent Phase 3 verification, atomic finalization, controlled recovery replay with full Backup Format v2 validation and independent Backup v2 envelope SHA-256 verification before Phase 2, `#/backup` UI (`BackupView`), and non-dismissible global safety banners (`RecoveryStatusBanner`). See [docs/reports/M6_3_3_SAFE_RESTORE_AND_BACKUP_UI_REPORT.md](reports/M6_3_3_SAFE_RESTORE_AND_BACKUP_UI_REPORT.md), [docs/reports/M6_3_3_RECOVERY_REPLAY_AUDIT_REPORT.md](reports/M6_3_3_RECOVERY_REPLAY_AUDIT_REPORT.md), and [docs/reports/M6_3_3_SYNTHETIC_ENVELOPE_INTEGRITY_AUDIT_REPORT.md](reports/M6_3_3_SYNTHETIC_ENVELOPE_INTEGRITY_AUDIT_REPORT.md).
-  - **M6.3.4 — Final Acceptance:** **Complete (2026-12-25) — Recommendation: `ACCEPT M6` (Awaiting Owner Sign-Off).** Automated checks, 53/53 focused M6 tests, 21/21 M3–M5 integrity tests, 119/119 executed tests (2 pre-existing `@testing-library/react` import failures disclosed), read-only security/data-safety audit, mutation coverage audit, and Dexie `v2` confirmation completed. **M6 is NOT yet formally closed; M7 has NOT started.** See [docs/reports/M6_3_4_FINAL_ACCEPTANCE_REPORT.md](reports/M6_3_4_FINAL_ACCEPTANCE_REPORT.md).
+  - **M6.3.4 — Final Acceptance:** **Formally Accepted & Closed by Owner (2026-12-25).** See [docs/reports/M6_3_4_FINAL_ACCEPTANCE_REPORT.md](reports/M6_3_4_FINAL_ACCEPTANCE_REPORT.md).
 - **Acceptance Criteria (M6 overall):**
   - Export → wipe → import round-trip succeeds with exact fidelity across all 7 Dexie v2 stores.
   - Invalid, tampered, or unsupported-version backups leave existing IndexedDB untouched.
@@ -101,12 +101,15 @@ Every milestone ends with a Markdown report under `docs/reports/` and requires o
 
 ## M7 — Release Hardening
 - **Objective:** Prepare MVP for real trips on Web (Vercel) and Android (Capacitor).
-- **Scope:** Responsive UI & accessibility audit, offline PWA & browser-refresh persistence testing, Capacitor Android build & physical device testing (UPI handoff, share sheet, file export/import, restart persistence), performance check, real-trip acceptance test, Vercel production deployment, release checklist sign-off.
+- **M7.1–M7.4 — Automated Hardening (Complete 2026-12-25, Awaiting Review):** Installed `@testing-library/react`, isolated UI tests, guarded malformed hash route decoding, enabled strict TypeScript + expanded `tsconfig.test.json`, switched CI to full `bun run test`, removed Vite `__dirname` warning, aligned Phase 3 synthetic envelope checksum, added route-level lazy loading, added safe-area insets and `>= 48px` controls, added advisory storage status card, generated PNG PWA icons + updated manifest/index/headers, and deferred SW `skipWaiting()` behind user-triggered update prompt. See [docs/reports/M7_RELEASE_HARDENING_REPORT.md](reports/M7_RELEASE_HARDENING_REPORT.md).
+- **M7.5 — Capacitor Android (Pending):** Initialize `android/` workspace, run `bunx cap sync android`, and verify restart persistence, UPI handoff, share sheet, and backup export/import on a physical Android device.
+- **M7.6 — Live Deployment & Real-Trip Manual Acceptance (Pending):** Deploy to Vercel HTTPS, complete manual browser/multi-tab/PWA update checks and real-trip acceptance test, and sign off `docs/RELEASE_CHECKLIST.md`.
 - **Acceptance Criteria:**
-  - All critical workflows verified on Web and Android.
-  - Cross-device backup/restore verified.
+  - All automated checks (`lint`, `typecheck:tests`, `test` 21/21, `test:integrity` 21/21, `build`) pass. *(Met)*
+  - All critical workflows verified on live Web and physical Android device. *(Pending)*
+  - Cross-device backup/restore verified. *(Pending)*
   - Zero critical financial or data-loss defects.
-  - `docs/RELEASE_CHECKLIST.md` signed off.
+  - `docs/RELEASE_CHECKLIST.md` signed off. *(Pending)*
 
 ---
 

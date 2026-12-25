@@ -4,8 +4,17 @@
  * query-string URLs, or private/no-store responses.
  */
 const CACHE_PREFIX = 'smart-split-bills-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v1`;
-const APP_SHELL_URLS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
+const CACHE_NAME = `${CACHE_PREFIX}v2`;
+const APP_SHELL_URLS = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './icon.svg',
+  './pwa-192x192.png',
+  './pwa-512x512.png',
+  './pwa-maskable-512x512.png',
+  './apple-touch-icon.png',
+];
 
 function isNeverCachePath(pathname) {
   const lower = pathname.toLowerCase();
@@ -24,7 +33,14 @@ function isHashedStaticAsset(url) {
 
 function isNetworkFirstShellAsset(url) {
   const lower = url.pathname.toLowerCase();
-  return lower.endsWith('/manifest.webmanifest') || lower.endsWith('/icon.svg');
+  return (
+    lower.endsWith('/manifest.webmanifest') ||
+    lower.endsWith('/icon.svg') ||
+    lower.endsWith('/pwa-192x192.png') ||
+    lower.endsWith('/pwa-512x512.png') ||
+    lower.endsWith('/pwa-maskable-512x512.png') ||
+    lower.endsWith('/apple-touch-icon.png')
+  );
 }
 
 function isCacheableResponse(response) {
@@ -34,13 +50,15 @@ function isCacheableResponse(response) {
   return true;
 }
 
+// Defer activation so open tabs do not silently run mixed app-shell versions.
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL_URLS))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL_URLS)));
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

@@ -107,6 +107,51 @@ export function BackupView({
   const [replayBusy, setReplayBusy] = useState(false);
   const [replayError, setReplayError] = useState<string | null>(null);
 
+  const [storageInfo, setStorageInfo] = useState<{
+    readonly supported: boolean;
+    readonly usageBytes: number | null;
+    readonly quotaBytes: number | null;
+    readonly persisted: boolean | null;
+  }>({ supported: false, usageBytes: null, quotaBytes: null, persisted: null });
+  const [persistBusy, setPersistBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const storage = typeof navigator !== 'undefined' ? navigator.storage : undefined;
+    if (!storage || (typeof storage.estimate !== 'function' && typeof storage.persisted !== 'function')) {
+      return;
+    }
+    void Promise.all([
+      typeof storage.estimate === 'function' ? storage.estimate().catch(() => null) : Promise.resolve(null),
+      typeof storage.persisted === 'function' ? storage.persisted().catch(() => null) : Promise.resolve(null),
+    ]).then(([est, persisted]) => {
+      if (cancelled) return;
+      setStorageInfo({
+        supported: true,
+        usageBytes: typeof est?.usage === 'number' ? est.usage : null,
+        quotaBytes: typeof est?.quota === 'number' ? est.quota : null,
+        persisted: typeof persisted === 'boolean' ? persisted : null,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleRequestPersistentStorage = async (): Promise<void> => {
+    const storage = typeof navigator !== 'undefined' ? navigator.storage : undefined;
+    if (!storage || typeof storage.persist !== 'function') return;
+    setPersistBusy(true);
+    try {
+      const granted = await storage.persist();
+      setStorageInfo((prev) => ({ ...prev, persisted: granted }));
+    } catch {
+      // Advisory only; never block backup/restore.
+    } finally {
+      setPersistBusy(false);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     void service
@@ -415,6 +460,44 @@ export function BackupView({
         )}
       </section>
 
+      {/* Advisory Browser Storage Protection (never used as authoritative recovery metadata) */}
+      {storageInfo.supported && (
+        <section
+          aria-labelledby="storage-protection-heading"
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 id="storage-protection-heading" className="text-sm font-semibold text-slate-900">
+                Browser Storage Status
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                {storageInfo.usageBytes !== null && storageInfo.quotaBytes !== null
+                  ? `Estimated usage: ${formatBytes(storageInfo.usageBytes)} of ${formatBytes(storageInfo.quotaBytes)}.`
+                  : 'Local IndexedDB storage quota is managed by your browser.'}{' '}
+                {storageInfo.persisted === true
+                  ? 'Persistent storage is granted (less likely to be auto-evicted).'
+                  : storageInfo.persisted === false
+                    ? 'Storage is best-effort and may be cleared by the browser under low disk space. Keep regular JSON backups.'
+                    : ''}
+              </p>
+            </div>
+            {storageInfo.persisted === false &&
+              typeof navigator !== 'undefined' &&
+              typeof navigator.storage?.persist === 'function' && (
+                <button
+                  type="button"
+                  disabled={persistBusy}
+                  onClick={() => void handleRequestPersistentStorage()}
+                  className="min-h-[48px] shrink-0 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {persistBusy ? 'Requesting…' : 'Request Persistent Storage'}
+                </button>
+              )}
+          </div>
+        </section>
+      )}
+
       {/* Restore from Backup File */}
       <section
         aria-labelledby="backup-restore-heading"
@@ -576,7 +659,7 @@ export function BackupView({
                 type="button"
                 disabled={exportBusy}
                 onClick={() => void handleExport()}
-                className="min-h-[44px] shrink-0 rounded-xl border border-amber-300 bg-white px-3.5 py-2 font-semibold text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
+                className="min-h-[48px] shrink-0 rounded-xl border border-amber-300 bg-white px-3.5 py-2 font-semibold text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
               >
                 Export Current Data
               </button>
@@ -623,7 +706,7 @@ export function BackupView({
                   disabled={!webLocksSupported || recoveryStatus.kind !== 'ok' || restoreBusy}
                   onChange={(event) => setConfirmationText(event.target.value)}
                   placeholder={RESTORE_CONFIRMATION_PHRASE}
-                  className="mt-1.5 min-h-[44px] w-full max-w-xs rounded-xl border border-rose-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-rose-600 focus:outline-none disabled:opacity-50"
+                  className="mt-1.5 min-h-[48px] w-full max-w-xs rounded-xl border border-rose-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-rose-600 focus:outline-none disabled:opacity-50"
                 />
               </div>
             </div>

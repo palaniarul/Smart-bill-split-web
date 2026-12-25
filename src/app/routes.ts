@@ -98,6 +98,18 @@ export type ResolvedRoute =
     }
   | { readonly kind: 'not_found'; readonly rawHash: string };
 
+function safeDecodeParam(value: string): string | null {
+  try {
+    const decoded = decodeURIComponent(value).trim();
+    if (decoded.length === 0 || decoded.includes('/')) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveHashRoute(rawHash: string): ResolvedRoute {
   const normalized = rawHash.trim();
   const defaultRoute = APP_ROUTES[0];
@@ -121,8 +133,8 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   }
 
   if (normalized.startsWith('#/trips/') && defaultRoute) {
-    const tripId = decodeURIComponent(normalized.slice('#/trips/'.length)).trim();
-    if (tripId.length > 0 && !tripId.includes('/')) {
+    const tripId = safeDecodeParam(normalized.slice('#/trips/'.length));
+    if (tripId) {
       return {
         kind: 'matched',
         route: defaultRoute,
@@ -136,8 +148,8 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   }
 
   if (normalized.startsWith('#/expenses/trip/') && expensesRoute) {
-    const tripId = decodeURIComponent(normalized.slice('#/expenses/trip/'.length)).trim();
-    if (tripId.length > 0 && !tripId.includes('/')) {
+    const tripId = safeDecodeParam(normalized.slice('#/expenses/trip/'.length));
+    if (tripId) {
       return {
         kind: 'matched',
         route: expensesRoute,
@@ -147,8 +159,8 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   }
 
   if (normalized.startsWith('#/expenses/') && expensesRoute) {
-    const expenseId = decodeURIComponent(normalized.slice('#/expenses/'.length)).trim();
-    if (expenseId.length > 0 && !expenseId.includes('/')) {
+    const expenseId = safeDecodeParam(normalized.slice('#/expenses/'.length));
+    if (expenseId) {
       return {
         kind: 'matched',
         route: expensesRoute,
@@ -162,8 +174,8 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   }
 
   if (normalized.startsWith('#/balances/trip/') && balancesRoute) {
-    const tripId = decodeURIComponent(normalized.slice('#/balances/trip/'.length)).trim();
-    if (tripId.length > 0 && !tripId.includes('/')) {
+    const tripId = safeDecodeParam(normalized.slice('#/balances/trip/'.length));
+    if (tripId) {
       return {
         kind: 'matched',
         route: balancesRoute,
@@ -177,8 +189,8 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   }
 
   if (normalized.startsWith('#/settlements/trip/') && settlementsRoute) {
-    const tripId = decodeURIComponent(normalized.slice('#/settlements/trip/'.length)).trim();
-    if (tripId.length > 0 && !tripId.includes('/')) {
+    const tripId = safeDecodeParam(normalized.slice('#/settlements/trip/'.length));
+    if (tripId) {
       return {
         kind: 'matched',
         route: settlementsRoute,
@@ -192,8 +204,8 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   }
 
   if (normalized.startsWith('#/reports/trip/') && reportsRoute) {
-    const tripId = decodeURIComponent(normalized.slice('#/reports/trip/'.length)).trim();
-    if (tripId.length > 0 && !tripId.includes('/')) {
+    const tripId = safeDecodeParam(normalized.slice('#/reports/trip/'.length));
+    if (tripId) {
       return {
         kind: 'matched',
         route: reportsRoute,

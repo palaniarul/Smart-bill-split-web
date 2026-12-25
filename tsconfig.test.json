@@ -7,6 +7,9 @@
   "include": [
     "vitest.config.ts",
     "tests/setup.ts",
+    "tests/helpers/**/*.ts",
+    "tests/unit/**/*.test.ts",
+    "tests/unit/**/*.test.tsx",
     "tests/integration/**/*.test.ts"
   ],
   "exclude": ["dist", "node_modules"]

@@ -389,18 +389,22 @@ async function runPhase2Phase3AndFinalize(params: {
       throw new Error('Independent post-restore data integrity digest mismatch.');
     }
 
-    const syntheticEnvelope: BackupEnvelopeV2 = {
+    const unsignedEnvelope = {
       formatId: BACKUP_FORMAT_ID,
       backupSchemaVersion: BACKUP_SCHEMA_VERSION,
       appVersion: getAppVersion(),
       exportedAt: nowUtcIso(),
-      sourcePlatform: 'WEB',
+      sourcePlatform: 'WEB' as const,
       recordCounts: postCounts,
       data: postData,
+    };
+    const envelopeSha256 = await computeBackupEnvelopeChecksum(unsignedEnvelope);
+    const syntheticEnvelope: BackupEnvelopeV2 = {
+      ...unsignedEnvelope,
       integrity: {
         algorithm: BACKUP_INTEGRITY_ALGORITHM,
         canonicalization: BACKUP_CANONICALIZATION_ID,
-        sha256: postDigest,
+        sha256: envelopeSha256,
       },
     };
 
