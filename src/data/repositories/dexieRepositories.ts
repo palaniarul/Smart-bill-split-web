@@ -10,7 +10,6 @@ import type {
 } from '../../domain/entities/types';
 import {
   compareFriendIds,
-  validateCustomSplitShares,
   validateExpenseInput,
   type ExpenseInput,
 } from '../../domain/expenses/moneyAndSplits';
@@ -500,6 +499,12 @@ export class DexieExpenseRepository implements ExpenseRepository {
         if (!trip) {
           throw new RepositoryValidationError('Trip not found.', { tripId: 'Trip not found.' });
         }
+        if (trip.archivedAt !== null) {
+          throw new RepositoryValidationError(
+            'New expenses cannot be added to an archived trip.',
+            { tripId: 'Trip is archived.' },
+          );
+        }
 
         const links = await this.db.tripFriends.where('tripId').equals(trip.id).toArray();
         const linkedFriendIds = links.map((link) => link.friendId);
@@ -828,35 +833,33 @@ export class DexieExpenseRepository implements ExpenseRepository {
           );
         }
 
-        // Also ensure caller-provided participant shares strictly match positive sum rules.
-        const shareCheck = validateCustomSplitShares(
-          validation.value.totalAmountMinor,
-          participants.map((p) => ({
-            friendId: p.friendId,
-            shareAmountMinor: p.shareAmountMinor,
-          })),
-          trip.currencyCode,
-          trip.currencyExponent,
-        );
-        if (!shareCheck.ok) {
-          throw new RepositoryValidationError(
-            firstErrorMessage(shareCheck.errors, 'Invalid participant shares.'),
-            shareCheck.errors,
-          );
+        // Always persist domain-normalized shares:
+        // - EQUAL: deterministically computed via computeEqualSplitShares (ascending friendId, +1 to first r).
+        // - CUSTOM: strictly validated positive shares summing exactly to totalAmountMinor.
+        const participantIdByFriendId = new Map<EntityId, EntityId>();
+        for (const p of participants) {
+          participantIdByFriendId.set(p.friendId, p.id);
         }
 
         const normalizedExpense: Expense = {
           ...expense,
           description: validation.value.description,
+          totalAmountMinor: validation.value.totalAmountMinor,
           currencyCode: validation.value.currencyCode,
+          payerFriendId: validation.value.payerFriendId,
           expenseDate: validation.value.expenseDate,
+          splitMethod: validation.value.splitMethod,
           categoryId: validation.value.categoryId,
           notes: validation.value.notes,
         };
-        const normalizedParticipants = participants.map((p) => ({
-          ...p,
-          expenseId: expense.id,
-        }));
+        const normalizedParticipants: ExpenseParticipant[] = validation.value.shares.map(
+          (share) => ({
+            id: participantIdByFriendId.get(share.friendId) || generateEntityId(),
+            expenseId: expense.id,
+            friendId: share.friendId,
+            shareAmountMinor: share.shareAmountMinor,
+          }),
+        );
         await this.db.expenses.put(normalizedExpense);
         await this.db.expenseParticipants.where('expenseId').equals(expense.id).delete();
         await this.db.expenseParticipants.bulkAdd(normalizedParticipants);
@@ -919,6 +922,12 @@ export class DexieSettlementRepository implements SettlementRepository {
         const trip = await this.db.trips.get(input.tripId);
         if (!trip) {
           throw new RepositoryValidationError('Trip not found.', { tripId: 'Trip not found.' });
+        }
+        if (trip.archivedAt !== null) {
+          throw new RepositoryValidationError(
+            'New settlements cannot be added to an archived trip.',
+            { tripId: 'Trip is archived.' },
+          );
         }
 
         const links = await this.db.tripFriends.where('tripId').equals(trip.id).toArray();
