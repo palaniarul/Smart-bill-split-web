@@ -1,6 +1,12 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../../firebase-applet-config.json';
 
 let cachedApp: FirebaseApp | null = null;
@@ -36,10 +42,21 @@ export function getFirebaseAuth(): Auth {
 /**
  * Always initializes Firestore with the explicit named database ID from
  * firebase-applet-config.json (never falls back to "(default)").
+ * Enables auto-detected long polling so proxied/iframe browsers do not hang
+ * on WebChannel streaming timeouts.
  */
 export function getFirebaseDb(): Firestore {
   if (cachedDb) return cachedDb;
-  cachedDb = getFirestore(getFirebaseApp(), firebaseConfig.firestoreDatabaseId);
+  const firebaseApp = getFirebaseApp();
+  try {
+    cachedDb = initializeFirestore(
+      firebaseApp,
+      { experimentalAutoDetectLongPolling: true },
+      firebaseConfig.firestoreDatabaseId,
+    );
+  } catch {
+    cachedDb = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+  }
   return cachedDb;
 }
 
@@ -50,12 +67,15 @@ export function getFirebaseDb(): Firestore {
  */
 export async function testFirestoreConnection(): Promise<void> {
   if (connectionTestStarted || !isFirebaseConfigured()) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   connectionTestStarted = true;
   try {
     await getDocFromServer(doc(getFirebaseDb(), 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn(
+        'Cloud Firestore could not be reached right now; continuing in local offline mode.',
+      );
     }
   }
 }
