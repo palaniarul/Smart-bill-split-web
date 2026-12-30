@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   EntityId,
   ExpenseParticipant,
@@ -29,6 +29,7 @@ export interface SettlementsViewProps {
   readonly settlementRepository: SettlementRepository;
   readonly subView: SettlementsSubView;
   readonly onNavigateHash: (hash: string) => void;
+  readonly onReplaceHash?: (hash: string) => void;
   readonly onDataChanged?: () => void;
 }
 
@@ -39,12 +40,17 @@ export function SettlementsView({
   settlementRepository,
   subView,
   onNavigateHash,
+  onReplaceHash,
   onDataChanged,
 }: SettlementsViewProps): ReactNode {
   const [trips, setTrips] = useState<readonly Trip[]>([]);
   const [activeTripId, setActiveTripId] = useState<string | null>(
     subView.kind === 'trip' ? subView.tripId : null,
   );
+  const activeTripIdRef = useRef<string | null>(activeTripId);
+  activeTripIdRef.current = activeTripId;
+  const requestIdRef = useRef(0);
+  const replaceOrNavigate = onReplaceHash ?? onNavigateHash;
   const [tripFriends, setTripFriends] = useState<readonly Friend[]>([]);
   const [expensesWithParticipants, setExpensesWithParticipants] = useState<
     readonly ExpenseWithParticipants[]
@@ -58,25 +64,30 @@ export function SettlementsView({
   } | null>(null);
 
   const loadData = useCallback(async (): Promise<void> => {
+    const requestId = ++requestIdRef.current;
     try {
       setLoadError(null);
       const [loadedTrips, allFriends] = await Promise.all([
         tripRepository.listAll(),
         friendRepository.listAll({ includeArchived: true }),
       ]);
-      setTrips(loadedTrips);
+      if (requestId !== requestIdRef.current) return;
 
       let targetTripId: string | null = null;
       if (subView.kind === 'trip') {
         targetTripId = subView.tripId;
-      } else if (activeTripId && loadedTrips.some((trip) => trip.id === activeTripId)) {
-        targetTripId = activeTripId;
+      } else if (
+        activeTripIdRef.current &&
+        loadedTrips.some((trip) => trip.id === activeTripIdRef.current)
+      ) {
+        targetTripId = activeTripIdRef.current;
       } else {
         targetTripId = loadedTrips[0]?.id ?? null;
       }
-      setActiveTripId(targetTripId);
 
       if (!targetTripId) {
+        setTrips(loadedTrips);
+        setActiveTripId(null);
         setTripFriends([]);
         setExpensesWithParticipants([]);
         setSettlements([]);
@@ -88,6 +99,7 @@ export function SettlementsView({
         expenseRepository.listByTripWithParticipants(targetTripId, true),
         settlementRepository.listByTrip(targetTripId, true),
       ]);
+      if (requestId !== requestIdRef.current) return;
 
       const referencedIds = new Set<EntityId>(tripLinks.map((entry) => entry.friend.id));
       for (const entry of loadedExpenses) {
@@ -101,17 +113,22 @@ export function SettlementsView({
         referencedIds.add(item.toFriendId);
       }
 
+      setTrips(loadedTrips);
+      setActiveTripId(targetTripId);
       setTripFriends(allFriends.filter((friend) => referencedIds.has(friend.id)));
       setExpensesWithParticipants(loadedExpenses);
       setSettlements(loadedSettlements);
     } catch (error: unknown) {
+      if (requestId !== requestIdRef.current) return;
       setLoadError(
         error instanceof Error ? error.message : 'Unable to load settlements from IndexedDB.',
       );
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, [tripRepository, friendRepository, expenseRepository, settlementRepository, subView, activeTripId]);
+  }, [tripRepository, friendRepository, expenseRepository, settlementRepository, subView]);
 
   useEffect(() => {
     void loadData();
@@ -219,15 +236,14 @@ export function SettlementsView({
       bannerMessage={bannerMessage}
       onDismissBanner={() => setBannerMessage(null)}
       onSelectTrip={(tripId) => {
-        setActiveTripId(tripId);
-        onNavigateHash(`#/settlements/trip/${encodeURIComponent(tripId)}`);
+        replaceOrNavigate(`#/settlements/trip/${encodeURIComponent(tripId)}`);
       }}
-      onGoToTrips={() => onNavigateHash('#/trips')}
+      onGoToTrips={() => replaceOrNavigate('#/trips')}
       onGoToTripBalances={(tripId) =>
-        onNavigateHash(`#/balances/trip/${encodeURIComponent(tripId)}`)
+        replaceOrNavigate(`#/balances/trip/${encodeURIComponent(tripId)}`)
       }
       onGoToTripReports={(tripId) =>
-        onNavigateHash(`#/reports/trip/${encodeURIComponent(tripId)}`)
+        replaceOrNavigate(`#/reports/trip/${encodeURIComponent(tripId)}`)
       }
       onCreateSettlement={handleCreateSettlement}
       onSoftDeleteSettlement={handleSoftDeleteSettlement}

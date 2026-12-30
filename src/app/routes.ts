@@ -72,7 +72,9 @@ export type TripsSubView =
 export type ExpensesSubView =
   | { readonly kind: 'list' }
   | { readonly kind: 'trip'; readonly tripId: string }
-  | { readonly kind: 'expense_detail'; readonly expenseId: string };
+  | { readonly kind: 'expense_create'; readonly tripId: string }
+  | { readonly kind: 'expense_detail'; readonly expenseId: string }
+  | { readonly kind: 'expense_edit'; readonly expenseId: string };
 
 export type BalancesSubView =
   | { readonly kind: 'list' }
@@ -157,7 +159,18 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   }
 
   if (normalized.startsWith('#/expenses/trip/') && expensesRoute) {
-    const tripId = safeDecodeParam(normalized.slice('#/expenses/trip/'.length));
+    const rest = normalized.slice('#/expenses/trip/'.length);
+    if (rest.endsWith('/new')) {
+      const tripId = safeDecodeParam(rest.slice(0, -'/new'.length));
+      if (tripId) {
+        return {
+          kind: 'matched',
+          route: expensesRoute,
+          expensesSubView: { kind: 'expense_create', tripId },
+        };
+      }
+    }
+    const tripId = safeDecodeParam(rest);
     if (tripId) {
       return {
         kind: 'matched',
@@ -168,7 +181,18 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   }
 
   if (normalized.startsWith('#/expenses/') && expensesRoute) {
-    const expenseId = safeDecodeParam(normalized.slice('#/expenses/'.length));
+    const rest = normalized.slice('#/expenses/'.length);
+    if (rest.endsWith('/edit')) {
+      const expenseId = safeDecodeParam(rest.slice(0, -'/edit'.length));
+      if (expenseId) {
+        return {
+          kind: 'matched',
+          route: expensesRoute,
+          expensesSubView: { kind: 'expense_edit', expenseId },
+        };
+      }
+    }
+    const expenseId = safeDecodeParam(rest);
     if (expenseId) {
       return {
         kind: 'matched',

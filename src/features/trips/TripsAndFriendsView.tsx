@@ -17,6 +17,8 @@ export interface TripsAndFriendsViewProps {
   readonly friendRepository: FriendRepository;
   readonly subView: TripsSubView;
   readonly onNavigateHash: (hash: string) => void;
+  readonly onReplaceHash?: (hash: string) => void;
+  readonly onNavigateBackOrFallback?: (fallbackHash: string) => void;
   readonly onDataChanged: () => void;
   readonly onOpenShareDialog?: (trip: Trip) => void;
 }
@@ -31,9 +33,12 @@ export function TripsAndFriendsView({
   friendRepository,
   subView,
   onNavigateHash,
+  onReplaceHash,
+  onNavigateBackOrFallback,
   onDataChanged,
   onOpenShareDialog,
 }: TripsAndFriendsViewProps): ReactNode {
+  const replaceOrNavigate = onReplaceHash ?? onNavigateHash;
   const [trips, setTrips] = useState<readonly Trip[]>([]);
   const [friends, setFriends] = useState<readonly Friend[]>([]);
   const [tripLinks, setTripLinks] = useState<readonly TripFriend[]>([]);
@@ -196,7 +201,7 @@ export function TripsAndFriendsView({
       <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs">
         <button
           type="button"
-          onClick={() => onNavigateHash('#/trips')}
+          onClick={() => replaceOrNavigate('#/trips')}
           aria-pressed={subView.kind !== 'friends'}
           className={`inline-flex min-h-[48px] items-center gap-2 rounded-lg px-4 text-sm font-medium transition ${
             subView.kind !== 'friends'
@@ -209,7 +214,7 @@ export function TripsAndFriendsView({
         </button>
         <button
           type="button"
-          onClick={() => onNavigateHash('#/friends')}
+          onClick={() => replaceOrNavigate('#/friends')}
           aria-pressed={subView.kind === 'friends'}
           className={`inline-flex min-h-[48px] items-center gap-2 rounded-lg px-4 text-sm font-medium transition ${
             subView.kind === 'friends'
@@ -283,7 +288,9 @@ export function TripsAndFriendsView({
             linkedFriends={linkedFriendsForSelectedTrip}
             allFriends={friends}
             currencyLocked={selectedTripCurrencyLocked}
-            onBack={() => onNavigateHash('#/trips')}
+            onBack={() =>
+              onNavigateBackOrFallback ? onNavigateBackOrFallback('#/trips') : onNavigateHash('#/trips')
+            }
             onUpdateTrip={handleUpdateTrip}
             onAddExistingFriend={handleAddExistingFriend}
             onCreateAndAddFriend={handleCreateAndAddFriend}

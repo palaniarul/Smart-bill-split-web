@@ -48,6 +48,14 @@ import type { SettlementsViewProps } from '../features/settlements/SettlementsVi
 import { TripsAndFriendsView } from '../features/trips/TripsAndFriendsView';
 import type { ManagerUserSummary } from '../data/firebase/authService';
 import type { Trip } from '../domain/entities/types';
+import {
+  ensureInitialHistoryState,
+  navigateBackOrFallback,
+  navigatePush,
+  navigateReplace,
+  runWithUnsavedGuard,
+  subscribeNavigation,
+} from './navigation';
 import { RouteErrorBoundary } from './RouteErrorBoundary';
 import { APP_ROUTES, resolveHashRoute, type RouteDefinition, type RouteKey } from './routes';
 import { evaluateSwUpdateSafety } from './swUpdateSafety';
@@ -187,8 +195,10 @@ export function AppShell({
       components.expenses = lazy(loaders.expenses);
     } else if (route === 'reports') {
       components.reports = lazy(loaders.reports);
-    } else {
+    } else if (route === 'settlements') {
       components.settlements = lazy(loaders.settlements);
+    } else if (route === 'sharedTrip') {
+      components.sharedTrip = lazy(loaders.sharedTrip);
     }
     setLazyRetryVersion((v) => v + 1);
   }, []);
@@ -231,10 +241,12 @@ export function AppShell({
   }, [onApplySwUpdate]);
 
   useEffect(() => {
-    const onHashChange = (): void => setHash(window.location.hash);
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+    const initial = ensureInitialHistoryState(initialHash);
+    setHash(initial.ssbHash);
+    return subscribeNavigation((nextHash) => {
+      setHash(nextHash);
+    });
+  }, [initialHash]);
 
   const refreshHealthSnapshot = useCallback((): void => {
     void loadHealthSnapshot()
@@ -312,13 +324,26 @@ export function AppShell({
 
   const resolved = resolveHashRoute(hash);
 
-  const navigateHash = (targetHash: string): void => {
-    window.location.hash = targetHash;
-    setHash(targetHash);
-  };
+  const navigateHash = useCallback((targetHash: string): void => {
+    runWithUnsavedGuard(() => {
+      navigatePush(targetHash);
+    });
+  }, []);
+
+  const replaceHash = useCallback((targetHash: string): void => {
+    runWithUnsavedGuard(() => {
+      navigateReplace(targetHash);
+    });
+  }, []);
+
+  const backOrFallback = useCallback((fallbackHash: string): void => {
+    runWithUnsavedGuard(() => {
+      navigateBackOrFallback(fallbackHash);
+    });
+  }, []);
 
   const navigate = (route: RouteDefinition): void => {
-    navigateHash(route.hash);
+    replaceHash(route.hash);
   };
 
   const activeKey: RouteKey | null = resolved.kind === 'matched' ? resolved.route.key : null;
@@ -344,10 +369,7 @@ export function AppShell({
       <RouteErrorBoundary
         routeKey="shared_trip"
         routeLabel="Shared Trip View"
-        onRetry={() => {
-          lazyComponentsRef.current = buildLazyComponents(mergedLoadersRef.current);
-          setLazyRetryVersion((v) => v + 1);
-        }}
+        onRetry={() => retryLazyRoute('sharedTrip')}
         onReload={() => window.location.reload()}
       >
         <Suspense
@@ -526,6 +548,8 @@ export function AppShell({
                   friendRepository={friendRepository}
                   subView={resolved.subView ?? { kind: 'trips' }}
                   onNavigateHash={navigateHash}
+                  onReplaceHash={replaceHash}
+                  onNavigateBackOrFallback={backOrFallback}
                   onDataChanged={refreshHealthSnapshot}
                   onOpenShareDialog={onOpenShareDialog}
                 />
@@ -556,6 +580,8 @@ export function AppShell({
                       expenseRepository={expenseRepository}
                       subView={resolved.expensesSubView ?? { kind: 'list' }}
                       onNavigateHash={navigateHash}
+                      onReplaceHash={replaceHash}
+                      onNavigateBackOrFallback={backOrFallback}
                       onDataChanged={refreshHealthSnapshot}
                     />
                   </Suspense>
@@ -591,6 +617,7 @@ export function AppShell({
                       }
                       subView={resolved.balancesSubView ?? { kind: 'list' }}
                       onNavigateHash={navigateHash}
+                      onReplaceHash={replaceHash}
                     />
                   </Suspense>
                 </RouteErrorBoundary>
@@ -621,6 +648,7 @@ export function AppShell({
                       settlementRepository={settlementRepository}
                       subView={resolved.settlementsSubView ?? { kind: 'list' }}
                       onNavigateHash={navigateHash}
+                      onReplaceHash={replaceHash}
                       onDataChanged={refreshHealthSnapshot}
                     />
                   </Suspense>
@@ -654,6 +682,7 @@ export function AppShell({
                       settlementRepository={settlementRepository}
                       subView={resolved.reportsSubView ?? { kind: 'list' }}
                       onNavigateHash={navigateHash}
+                      onReplaceHash={replaceHash}
                     />
                   </Suspense>
                 </RouteErrorBoundary>

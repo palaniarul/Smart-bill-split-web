@@ -10,19 +10,17 @@ import {
   Users,
 } from 'lucide-react';
 import type { Category, Friend, Trip } from '../../domain/entities/types';
-import { formatMinorAmount, type ExpenseInput } from '../../domain/expenses/moneyAndSplits';
+import { formatMinorAmount } from '../../domain/expenses/moneyAndSplits';
 import type { ExpenseWithParticipants } from '../../data/repositories/interfaces';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
-import { ExpenseForm } from './ExpenseForm';
 
 export interface ExpenseDetailViewProps {
   readonly record: ExpenseWithParticipants;
   readonly trip: Trip;
-  readonly allTripFriends: readonly Friend[];
   readonly allFriendsMap: ReadonlyMap<string, Friend>;
   readonly categories: readonly Category[];
   readonly onBack: () => void;
-  readonly onUpdateExpense: (expenseId: string, input: ExpenseInput) => Promise<void>;
+  readonly onEditExpense: (expenseId: string) => void;
   readonly onSoftDeleteExpense: (expenseId: string) => Promise<void>;
   readonly onRestoreExpense: (expenseId: string) => Promise<void>;
 }
@@ -30,16 +28,14 @@ export interface ExpenseDetailViewProps {
 export function ExpenseDetailView({
   record,
   trip,
-  allTripFriends,
   allFriendsMap,
   categories,
   onBack,
-  onUpdateExpense,
+  onEditExpense,
   onSoftDeleteExpense,
   onRestoreExpense,
 }: ExpenseDetailViewProps): ReactNode {
   const { expense, participants } = record;
-  const [editing, setEditing] = useState(false);
   const [confirmKind, setConfirmKind] = useState<'delete' | 'restore' | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -65,33 +61,6 @@ export function ExpenseDetailView({
     }
   };
 
-  if (editing && !isDeleted) {
-    return (
-      <div className="space-y-4">
-        <button
-          type="button"
-          onClick={() => setEditing(false)}
-          className="inline-flex min-h-[48px] items-center gap-2 rounded-xl px-2 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          Cancel Editing
-        </button>
-        <ExpenseForm
-          mode="edit"
-          trip={trip}
-          tripFriends={allTripFriends}
-          categories={categories}
-          initialExpense={expense}
-          initialParticipants={participants}
-          onSubmit={async (input) => {
-            await onUpdateExpense(expense.id, input);
-            setEditing(false);
-          }}
-          onCancel={() => setEditing(false)}
-        />
-      </div>
-    );
-  }
 
   return (
     <div className="space-y-5">
@@ -177,7 +146,7 @@ export function ExpenseDetailView({
             <>
               <button
                 type="button"
-                onClick={() => setEditing(true)}
+                onClick={() => onEditExpense(expense.id)}
                 className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
               >
                 <Pencil className="h-4 w-4" aria-hidden="true" />

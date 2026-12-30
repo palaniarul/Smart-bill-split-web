@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { CalendarDays, CheckCircle2, Info, Users } from 'lucide-react';
 import type {
   Category,
@@ -30,6 +30,7 @@ export interface ExpenseFormProps {
   readonly initialParticipants?: readonly ExpenseParticipant[];
   readonly onSubmit: (input: ExpenseInput) => Promise<void>;
   readonly onCancel: () => void;
+  readonly onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function ExpenseForm({
@@ -41,6 +42,7 @@ export function ExpenseForm({
   initialParticipants = [],
   onSubmit,
   onCancel,
+  onDirtyChange,
 }: ExpenseFormProps): ReactNode {
   const historicalFriendIds = useMemo(
     () =>
@@ -105,6 +107,61 @@ export function ExpenseForm({
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string>>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const serializeCustomShares = (inputs: Readonly<Record<EntityId, string>>): string =>
+    Object.keys(inputs)
+      .sort()
+      .map((key) => `${key}=${inputs[key] ?? ''}`)
+      .join('|');
+
+  const [initialSnapshot] = useState(() => ({
+    description,
+    amountRaw,
+    expenseDate,
+    categoryId,
+    payerFriendId,
+    splitMethod,
+    participantKey: [...selectedParticipantIds].sort().join('|'),
+    customShareKey: serializeCustomShares(customShareInputs),
+    notes,
+  }));
+
+  const isDirty = useMemo(() => {
+    const participantKey = [...selectedParticipantIds].sort().join('|');
+    const customShareKey = serializeCustomShares(customShareInputs);
+    return (
+      description !== initialSnapshot.description ||
+      amountRaw !== initialSnapshot.amountRaw ||
+      expenseDate !== initialSnapshot.expenseDate ||
+      categoryId !== initialSnapshot.categoryId ||
+      payerFriendId !== initialSnapshot.payerFriendId ||
+      splitMethod !== initialSnapshot.splitMethod ||
+      participantKey !== initialSnapshot.participantKey ||
+      customShareKey !== initialSnapshot.customShareKey ||
+      notes !== initialSnapshot.notes
+    );
+  }, [
+    description,
+    amountRaw,
+    expenseDate,
+    categoryId,
+    payerFriendId,
+    splitMethod,
+    selectedParticipantIds,
+    customShareInputs,
+    notes,
+    initialSnapshot,
+  ]);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const parsedAmount = useMemo(
     () => parseAmountToMinor(amountRaw, trip.currencyExponent),

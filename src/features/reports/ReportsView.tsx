@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   Category,
   EntityId,
@@ -27,6 +27,7 @@ export interface ReportsViewProps {
   readonly settlementRepository: SettlementRepository;
   readonly subView: ReportsSubView;
   readonly onNavigateHash: (hash: string) => void;
+  readonly onReplaceHash?: (hash: string) => void;
 }
 
 export function ReportsView({
@@ -37,12 +38,17 @@ export function ReportsView({
   settlementRepository,
   subView,
   onNavigateHash,
+  onReplaceHash,
 }: ReportsViewProps): ReactNode {
   const [trips, setTrips] = useState<readonly Trip[]>([]);
   const [categories, setCategories] = useState<readonly Category[]>([]);
   const [activeTripId, setActiveTripId] = useState<string | null>(
     subView.kind === 'trip' ? subView.tripId : null,
   );
+  const activeTripIdRef = useRef<string | null>(activeTripId);
+  activeTripIdRef.current = activeTripId;
+  const requestIdRef = useRef(0);
+  const replaceOrNavigate = onReplaceHash ?? onNavigateHash;
   const [tripFriends, setTripFriends] = useState<readonly Friend[]>([]);
   const [expensesWithParticipants, setExpensesWithParticipants] = useState<
     readonly ExpenseWithParticipants[]
@@ -52,6 +58,7 @@ export function ReportsView({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = useCallback(async (): Promise<void> => {
+    const requestId = ++requestIdRef.current;
     try {
       setLoadError(null);
       const [loadedTrips, allFriends, loadedCategories] = await Promise.all([
@@ -59,20 +66,24 @@ export function ReportsView({
         friendRepository.listAll({ includeArchived: true }),
         categoryRepository.listAll(),
       ]);
-      setTrips(loadedTrips);
-      setCategories(loadedCategories);
+      if (requestId !== requestIdRef.current) return;
 
       let targetTripId: string | null = null;
       if (subView.kind === 'trip') {
         targetTripId = subView.tripId;
-      } else if (activeTripId && loadedTrips.some((trip) => trip.id === activeTripId)) {
-        targetTripId = activeTripId;
+      } else if (
+        activeTripIdRef.current &&
+        loadedTrips.some((trip) => trip.id === activeTripIdRef.current)
+      ) {
+        targetTripId = activeTripIdRef.current;
       } else {
         targetTripId = loadedTrips[0]?.id ?? null;
       }
-      setActiveTripId(targetTripId);
 
       if (!targetTripId) {
+        setTrips(loadedTrips);
+        setCategories(loadedCategories);
+        setActiveTripId(null);
         setTripFriends([]);
         setExpensesWithParticipants([]);
         setSettlements([]);
@@ -84,6 +95,7 @@ export function ReportsView({
         expenseRepository.listByTripWithParticipants(targetTripId, true),
         settlementRepository.listByTrip(targetTripId, true),
       ]);
+      if (requestId !== requestIdRef.current) return;
 
       const referencedIds = new Set<EntityId>(tripLinks.map((entry) => entry.friend.id));
       for (const entry of loadedExpenses) {
@@ -97,15 +109,21 @@ export function ReportsView({
         referencedIds.add(item.toFriendId);
       }
 
+      setTrips(loadedTrips);
+      setCategories(loadedCategories);
+      setActiveTripId(targetTripId);
       setTripFriends(allFriends.filter((friend) => referencedIds.has(friend.id)));
       setExpensesWithParticipants(loadedExpenses);
       setSettlements(loadedSettlements);
     } catch (error: unknown) {
+      if (requestId !== requestIdRef.current) return;
       setLoadError(
         error instanceof Error ? error.message : 'Unable to generate reports from IndexedDB.',
       );
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [
     tripRepository,
@@ -114,7 +132,6 @@ export function ReportsView({
     expenseRepository,
     settlementRepository,
     subView,
-    activeTripId,
   ]);
 
   useEffect(() => {
@@ -176,15 +193,14 @@ export function ReportsView({
       selectedTrip={selectedTrip}
       report={report}
       onSelectTrip={(tripId) => {
-        setActiveTripId(tripId);
-        onNavigateHash(`#/reports/trip/${encodeURIComponent(tripId)}`);
+        replaceOrNavigate(`#/reports/trip/${encodeURIComponent(tripId)}`);
       }}
-      onGoToTrips={() => onNavigateHash('#/trips')}
+      onGoToTrips={() => replaceOrNavigate('#/trips')}
       onGoToTripBalances={(tripId) =>
-        onNavigateHash(`#/balances/trip/${encodeURIComponent(tripId)}`)
+        replaceOrNavigate(`#/balances/trip/${encodeURIComponent(tripId)}`)
       }
       onGoToTripSettlements={(tripId) =>
-        onNavigateHash(`#/settlements/trip/${encodeURIComponent(tripId)}`)
+        replaceOrNavigate(`#/settlements/trip/${encodeURIComponent(tripId)}`)
       }
     />
   );
