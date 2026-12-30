@@ -116,3 +116,18 @@ Every milestone ends with a Markdown report under `docs/reports/` and requires o
 
 ## M8 — Future Enhancements *(Not MVP — Owner Approval Required)*
 Cloud backup, cross-device sync, manager auth, multi-manager trips, friend accounts/views, push notifications, live payment provider integration, percentage/weighted/preset splits, multi-currency FX, receipt attachments, recurring expenses, automatic backup merging, native SQLite migration evaluation.
+
+---
+
+## Post-M7 Upgrade Program (SplitCircle Stages 1–5)
+
+Previous M0–M8 milestone history and acceptance records above are preserved unchanged.
+
+- **Stage 1 & Stage 1.1 — Back Navigation, Unsaved-Form Protection & Navigation Hardening:** **ACCEPTED and CLOSED.** See [stage-1-acceptance.md](reports/upgrades/stage-1-acceptance.md).
+- **Stage 2 — Expense Calculator:** **ACCEPTED and CLOSED (`2026-12-30`).** See [stage-2-acceptance.md](reports/upgrades/stage-2-acceptance.md).
+- **Stage 3 — Dexie v3 & Cash Pool Domain Engine (Revision 3.1):** **ACCEPTED — CLOSED (`2026-12-30`).** D1 Option C Backup/Recovery compatibility limitations remain documented and accepted as interim boundaries. See [stage-3-acceptance.md](reports/upgrades/stage-3-acceptance.md), [stage-3-owner-decisions.md](reports/upgrades/stage-3-owner-decisions.md), [stage-3-implementation-report.md](reports/upgrades/stage-3-implementation-report.md), and [stage-3-test-report.md](reports/upgrades/stage-3-test-report.md).
+- **Stage 4 — Backup v3 & Recovery DB Compatibility:** **NEXT — DESIGN REVIEW ONLY.**
+  - **Stage 4 implementation:** **NOT AUTHORIZED.**
+- **Stage 5 — Cash Pool UI:** **NOT STARTED.**
+- **Production release:** **BLOCKED pending Stage 4 completion and verification.**
+
