@@ -46,6 +46,7 @@ function buildLedgerFixture(): ReconstructedSharedLedger {
       payerFriendId: 'f1',
       expenseDate: '2026-12-20',
       splitMethod: 'EQUAL' as const,
+      paymentMode: null,
       categoryId: 'cat_stay',
       notes: null,
       createdAt: trip.createdAt,

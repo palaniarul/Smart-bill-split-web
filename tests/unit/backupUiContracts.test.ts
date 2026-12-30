@@ -22,6 +22,8 @@ function makeStubService(webLocksSupported = true): BackupUiService {
       expenses: 3,
       expenseParticipants: 6,
       settlements: 1,
+      cashPoolContributions: 0,
+      expenseFundingAllocations: 0,
     })),
     exportBackup: vi.fn(),
     prepareImportFromFile: vi.fn(),

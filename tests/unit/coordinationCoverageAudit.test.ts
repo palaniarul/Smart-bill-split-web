@@ -23,10 +23,11 @@ import {
   createDatabase,
   CURRENT_SCHEMA_VERSION,
   ensureSeedCategories,
-  V2_STORES,
+  V3_STORES,
   type SmartSplitBillsDB,
 } from '../../src/data/database/schema';
 import {
+  DexieCashPoolRepository,
   DexieDatabaseHealthRepository,
   DexieExpenseRepository,
   DexieFriendRepository,
@@ -50,6 +51,10 @@ const EXPECTED_COORDINATED_OPERATIONS = [
   'expense.softDelete',
   'expense.restore',
   'expense.saveAtomic',
+  'cashPool.createContribution',
+  'cashPool.updateContribution',
+  'cashPool.softDeleteContribution',
+  'cashPool.restoreContribution',
   'settlement.create',
   'settlement.softDelete',
   'settlement.restore',
@@ -69,7 +74,7 @@ const ORDINARY_MUTATION_FILES = new Set<string>([
 ]);
 
 const PRODUCTION_STORES_PATTERN =
-  '(?:trips|friends|tripFriends|categories|expenses|expenseParticipants|settlements)';
+  '(?:trips|friends|tripFriends|categories|expenses|expenseParticipants|settlements|cashPoolContributions|expenseFundingAllocations)';
 
 const DIRECT_MUTATION_METHODS = [
   'add',
@@ -223,20 +228,20 @@ afterEach(async () => {
   }
 });
 
-describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
-  it('verifies statically that all 18 mutation paths use runCoordinatedMutation with zero uncoordinated rw transactions or localStorage reads', () => {
+describe('Stage 3 automated mutation coverage audit (all 22 paths)', () => {
+  it('verifies statically that all 22 mutation paths use runCoordinatedMutation with zero uncoordinated rw transactions or localStorage reads', () => {
     const repoSource = readFileSync('src/data/repositories/dexieRepositories.ts', 'utf8');
     const schemaSource = readFileSync('src/data/database/schema.ts', 'utf8');
     const combined = `${repoSource}\n${schemaSource}`;
 
-    // Every single one of the 18 named coordinated mutation calls must be present.
+    // Every single one of the 22 named coordinated mutation calls must be present.
     for (const opName of EXPECTED_COORDINATED_OPERATIONS) {
       expect(
         combined,
         `Missing coordinated wrapper for "${opName}"`,
       ).toContain(`runCoordinatedMutation('${opName}'`);
     }
-    expect(EXPECTED_COORDINATED_OPERATIONS).toHaveLength(18);
+    expect(EXPECTED_COORDINATED_OPERATIONS).toHaveLength(22);
 
     // Every .transaction('rw', ...) AND every direct/implicit Dexie mutation API across the
     // entire src/ tree must reside strictly in dexieRepositories.ts or schema.ts — preventing
@@ -260,8 +265,8 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
       }
     }
     expect(unauthorizedHits, 'Found uncoordinated Dexie mutations outside approved boundary files').toEqual([]);
-    // 18 ordinary coordinated rw transactions across dexieRepositories.ts (17) + schema.ts (1).
-    expect(ordinaryRwCount).toBe(18);
+    // 22 ordinary coordinated rw transactions across dexieRepositories.ts (21) + schema.ts (1).
+    expect(ordinaryRwCount).toBe(22);
 
     // restoreService.ts must run exclusively through runExclusiveLedgerOperation (never bypass coordinator)
     // and execute its Phase 2 production replacement in exactly ONE 7-store rw transaction.
@@ -290,10 +295,12 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
       .filter((f) => f.toLowerCase().includes('coordinator'));
     expect(coordinatorFiles).toEqual(['src/data/coordination/ledgerCoordinator.ts']);
 
-    // Production Dexie schema remains v2 with exact 7 approved stores.
-    expect(CURRENT_SCHEMA_VERSION).toBe(2);
-    expect(Object.keys(V2_STORES).sort()).toEqual([
+    // Production Dexie schema is v3 with exact 9 approved stores.
+    expect(CURRENT_SCHEMA_VERSION).toBe(3);
+    expect(Object.keys(V3_STORES).sort()).toEqual([
+      'cashPoolContributions',
       'categories',
+      'expenseFundingAllocations',
       'expenseParticipants',
       'expenses',
       'friends',
@@ -321,6 +328,8 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
       ['aliased bulkPut', 'src/features/expenses/rogueAlias.ts', 'const t = db.expenses; await t.bulkPut(items);'],
       ['multiline direct call', 'src/features/expenses/rogueMultiline.ts', "await db\n  .expenses\n  .delete('e1');"],
       ['explicit rw tx', 'src/features/trips/rogueTx.ts', "await db.transaction('rw', db.trips, async () => {});"],
+      ['cashPoolContributions.add', 'src/features/cashPool/roguePoolAdd.ts', 'await db.cashPoolContributions.add(row);'],
+      ['expenseFundingAllocations.put', 'src/features/cashPool/rogueAllocPut.ts', 'await db.expenseFundingAllocations.put(row);'],
     ];
 
     for (const [label, filePath, code] of negativeFixtures) {
@@ -348,7 +357,7 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
     expect(findViolationsInVirtualSource(safeFixtures)).toEqual([]);
   });
 
-  it('verifies behaviorally that ALL 18 mutation paths reject on active barrier, missing metadata, and absent Web Locks with zero writes', async () => {
+  it('verifies behaviorally that ALL 22 mutation paths reject on active barrier, missing metadata, and absent Web Locks with zero writes', async () => {
     seq += 1;
     const prodDb = createDatabase(`ssb_audit_prod_${Date.now()}_${seq}`);
     const recoveryDb = createRecoveryDatabase(`ssb_audit_rec_${Date.now()}_${seq}`);
@@ -361,10 +370,11 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
     const trips = new DexieTripRepository(prodDb, coordinator);
     const friends = new DexieFriendRepository(prodDb, coordinator);
     const expenses = new DexieExpenseRepository(prodDb, coordinator);
+    const cashPool = new DexieCashPoolRepository(prodDb, coordinator);
     const settlements = new DexieSettlementRepository(prodDb, coordinator);
     const health = new DexieDatabaseHealthRepository(prodDb, coordinator);
 
-    const invokeAll18 = (): Array<readonly [string, () => Promise<unknown>]> => [
+    const invokeAll22 = (): Array<readonly [string, () => Promise<unknown>]> => [
       [
         'trip.create',
         () =>
@@ -445,6 +455,7 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
               payerFriendId: 'f1',
               expenseDate: '2026-12-01',
               splitMethod: 'EQUAL',
+              paymentMode: null,
               categoryId: DEFAULT_CATEGORIES[0]!.id,
               notes: null,
               createdAt: '2026-12-25T00:00:00.000Z',
@@ -454,6 +465,31 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
             participants: [{ id: 'ep1', expenseId: 'e1', friendId: 'f1', shareAmountMinor: 100 }],
           }),
       ],
+      [
+        'cashPool.createContribution',
+        () =>
+          cashPool.createContribution({
+            tripId: 't1',
+            friendId: 'f1',
+            amountMinor: 500,
+            currencyCode: 'INR',
+            contributionDate: '2026-12-01',
+            paymentMethod: 'CASH',
+            notes: null,
+          }),
+      ],
+      [
+        'cashPool.updateContribution',
+        () =>
+          cashPool.updateContribution('c1', {
+            amountMinor: 400,
+            contributionDate: '2026-12-01',
+            paymentMethod: 'UPI',
+            notes: null,
+          }),
+      ],
+      ['cashPool.softDeleteContribution', () => cashPool.softDeleteContribution('c1')],
+      ['cashPool.restoreContribution', () => cashPool.restoreContribution('c1')],
       [
         'settlement.create',
         () =>
@@ -543,7 +579,7 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
       },
     });
 
-    for (const [name, fn] of invokeAll18()) {
+    for (const [name, fn] of invokeAll22()) {
       await expect(fn(), `${name} must reject on active barrier`).rejects.toBeInstanceOf(
         RestoreRecoveryRequiredError,
       );
@@ -553,18 +589,18 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
     const snapshot = await health.getHealthSnapshot();
     expect(snapshot.counts.trips).toBe(0);
 
-    // 2. Missing recovery metadata rejects all 18 paths
+    // 2. Missing recovery metadata rejects all 22 paths
     await recoveryDb.meta.delete(RECOVERY_META_KEY);
-    for (const [name, fn] of invokeAll18()) {
+    for (const [name, fn] of invokeAll22()) {
       await expect(fn(), `${name} must reject on missing metadata`).rejects.toBeInstanceOf(
         RecoveryMetadataUnavailableError,
       );
     }
 
-    // 3. Absent navigator.locks rejects all 18 paths
+    // 3. Absent navigator.locks rejects all 22 paths
     const restoreLocks = removeWebLocks();
     try {
-      for (const [name, fn] of invokeAll18()) {
+      for (const [name, fn] of invokeAll22()) {
         await expect(fn(), `${name} must reject without Web Locks`).rejects.toBeInstanceOf(
           WebLocksUnavailableError,
         );
@@ -573,7 +609,7 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
       restoreLocks();
     }
 
-    // Confirm zero writes across all 7 production stores.
+    // Confirm zero writes across all 9 production stores.
     expect(await prodDb.trips.count()).toBe(0);
     expect(await prodDb.friends.count()).toBe(0);
     expect(await prodDb.tripFriends.count()).toBe(0);
@@ -581,5 +617,7 @@ describe('M6.3.2 automated mutation coverage audit (all 18 paths)', () => {
     expect(await prodDb.expenses.count()).toBe(0);
     expect(await prodDb.expenseParticipants.count()).toBe(0);
     expect(await prodDb.settlements.count()).toBe(0);
+    expect(await prodDb.cashPoolContributions.count()).toBe(0);
+    expect(await prodDb.expenseFundingAllocations.count()).toBe(0);
   });
 });

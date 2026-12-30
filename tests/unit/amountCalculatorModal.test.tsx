@@ -137,6 +137,7 @@ const editExpense: Expense = {
   payerFriendId: 'friend-1',
   expenseDate: '2026-12-01',
   splitMethod: 'EQUAL',
+  paymentMode: null,
   categoryId: 'cat-food',
   notes: 'Original note',
   deletedAt: null,

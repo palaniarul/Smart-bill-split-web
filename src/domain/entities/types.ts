@@ -15,6 +15,8 @@ export type CurrencyCode = string; // Uppercase ISO 4217 3-letter code
 
 export type SplitMethod = 'EQUAL' | 'CUSTOM';
 export type PaymentMethod = 'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CARD' | 'OTHER';
+export type ExpensePaymentMode = 'CASH' | 'UPI' | 'CREDIT_CARD';
+export type FundingSourceType = 'FRIEND_POOL' | 'PERSONAL';
 export type SettlementStatus = 'RECORDED'; // ASSUMP-003 (owner-approved)
 
 export const DEFAULT_CURRENCY_CODE: CurrencyCode = 'INR'; // ASSUMP-006
@@ -120,9 +122,40 @@ export interface Expense {
   readonly splitMethod: SplitMethod;
   readonly categoryId: EntityId | null;
   readonly notes: string | null;
+  /** Explicit own property (never undefined). Must be null when funding allocations exist. */
+  readonly paymentMode: ExpensePaymentMode | null;
   readonly createdAt: IsoUtcTimestamp;
   readonly updatedAt: IsoUtcTimestamp;
   readonly deletedAt: IsoUtcTimestamp | null; // ASSUMP-005 (soft delete)
+}
+
+export interface CashPoolContribution {
+  readonly id: EntityId;
+  readonly tripId: EntityId;
+  readonly friendId: EntityId;
+  readonly amountMinor: number; // Safe integer: MIN_AMOUNT_MINOR..MAX_AMOUNT_MINOR
+  readonly currencyCode: CurrencyCode; // Must match trip.currencyCode
+  readonly contributionDate: LocalDate; // YYYY-MM-DD
+  /** HOW money entered the Cash Pool (distinct from Expense / allocation paymentMode). */
+  readonly paymentMethod: ExpensePaymentMode | null;
+  readonly notes: string | null; // Max MAX_EXPENSE_NOTES_LENGTH chars
+  readonly createdAt: IsoUtcTimestamp;
+  readonly updatedAt: IsoUtcTimestamp;
+  readonly deletedAt: IsoUtcTimestamp | null; // Soft delete (D2 Option A)
+}
+
+export interface ExpenseFundingAllocation {
+  readonly id: EntityId;
+  readonly expenseId: EntityId;
+  readonly tripId: EntityId; // Denormalized; validated === expense.tripId
+  readonly sourceType: FundingSourceType;
+  /** Required non-null for FRIEND_POOL; nullable for PERSONAL. */
+  readonly contributorFriendId: EntityId | null;
+  readonly amountMinor: number; // Safe integer: MIN_AMOUNT_MINOR..MAX_AMOUNT_MINOR
+  /** HOW this slice of the expense was paid. Under D3 Option B, unique per (expenseId, contributorFriendId, paymentMode) for FRIEND_POOL. */
+  readonly paymentMode: ExpensePaymentMode | null;
+  readonly createdAt: IsoUtcTimestamp;
+  readonly updatedAt: IsoUtcTimestamp;
 }
 
 export interface ExpenseParticipant {

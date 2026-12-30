@@ -8,7 +8,7 @@ import type { DatabaseHealthSnapshot } from '../../src/data/repositories/interfa
 
 const mockSnapshot: DatabaseHealthSnapshot = {
   databaseName: 'smart-split-bills-db',
-  schemaVersion: 2,
+  schemaVersion: 3,
   counts: {
     trips: 0,
     friends: 0,
@@ -17,6 +17,8 @@ const mockSnapshot: DatabaseHealthSnapshot = {
     expenses: 0,
     expenseParticipants: 0,
     settlements: 0,
+    cashPoolContributions: 0,
+    expenseFundingAllocations: 0,
   },
 };
 
@@ -55,19 +57,19 @@ describe('M1/M2 AppShell, navigation, 404, and ErrorBoundary', () => {
     });
   });
 
-  it('renders local storage disclaimer and live v2 database health snapshot', async () => {
+  it('renders local storage disclaimer and live v3 database health snapshot', async () => {
     const loader = vi.fn(async () => mockSnapshot);
     render(<AppShell loadHealthSnapshot={loader} initialHash="#/trips" />);
 
     expect(screen.getByRole('note')).toHaveTextContent(/do not automatically synchronize/i);
-    expect(await screen.findByText('v2')).toBeInTheDocument();
+    expect(await screen.findByText('v3')).toBeInTheDocument();
     expect(screen.getByText('8')).toBeInTheDocument();
     expect(loader).toHaveBeenCalledTimes(1);
   });
 
   it('navigates between primary routes cleanly', async () => {
     render(<AppShell loadHealthSnapshot={async () => mockSnapshot} initialHash="#/trips" />);
-    await screen.findByText('v2');
+    await screen.findByText('v3');
 
     const backupButtons = screen.getAllByRole('button', { name: /backup/i });
     const firstBackupBtn = backupButtons[0];
@@ -85,7 +87,7 @@ describe('M1/M2 AppShell, navigation, 404, and ErrorBoundary', () => {
 
     expect(screen.getByRole('heading', { level: 2, name: /page not found/i })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /go to trips/i }));
-    expect(await screen.findByText('v2')).toBeInTheDocument();
+    expect(await screen.findByText('v3')).toBeInTheDocument();
   });
 
   it('displays database error cleanly when IndexedDB fails to open', async () => {

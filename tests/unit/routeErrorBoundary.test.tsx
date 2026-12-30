@@ -8,7 +8,7 @@ import type { DatabaseHealthSnapshot } from '../../src/data/repositories/interfa
 
 const mockHealth: DatabaseHealthSnapshot = {
   databaseName: 'smart-split-bills-db',
-  schemaVersion: 2,
+  schemaVersion: 3,
   counts: {
     trips: 0,
     friends: 0,
@@ -17,6 +17,8 @@ const mockHealth: DatabaseHealthSnapshot = {
     expenses: 0,
     expenseParticipants: 0,
     settlements: 0,
+    cashPoolContributions: 0,
+    expenseFundingAllocations: 0,
   },
 };
 

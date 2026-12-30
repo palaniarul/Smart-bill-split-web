@@ -6,6 +6,7 @@ import {
   SCHEMA_MIGRATIONS,
   V1_STORES,
   V2_STORES,
+  V3_STORES,
   createDatabase,
   ensureSeedCategories,
   type SmartSplitBillsDB,
@@ -33,15 +34,15 @@ afterEach(async () => {
 });
 
 describe('M1/M2 Dexie database foundation & migrations', () => {
-  it('opens production v2 schema with all 7 stores and seeds default categories', async () => {
+  it('opens production v3 schema with all 9 stores and seeds default categories', async () => {
     const db: SmartSplitBillsDB = createDatabase(nextDbName());
     const healthRepo = new DexieDatabaseHealthRepository(db);
     const categoryRepo = new DexieCategoryRepository(db);
 
     const snapshot = await healthRepo.getHealthSnapshot();
     expect(snapshot.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
-    expect(CURRENT_SCHEMA_VERSION).toBe(2);
-    expect(SCHEMA_MIGRATIONS.map((entry) => entry.version)).toEqual([1, 2]);
+    expect(CURRENT_SCHEMA_VERSION).toBe(3);
+    expect(SCHEMA_MIGRATIONS.map((entry) => entry.version)).toEqual([1, 2, 3]);
     expect(snapshot.counts).toEqual({
       trips: 0,
       friends: 0,
@@ -50,6 +51,8 @@ describe('M1/M2 Dexie database foundation & migrations', () => {
       expenses: 0,
       expenseParticipants: 0,
       settlements: 0,
+      cashPoolContributions: 0,
+      expenseFundingAllocations: 0,
     });
 
     const categories = await categoryRepo.listAll();
@@ -184,10 +187,10 @@ describe('M1/M2 Dexie database foundation & migrations', () => {
     });
     legacyV1.close();
 
-    // Open with production M2 SmartSplitBillsDB (v2).
+    // Open with production Stage 3 SmartSplitBillsDB (v3).
     const migrated = createDatabase(dbName);
     await migrated.open();
-    expect(migrated.verno).toBe(2);
+    expect(migrated.verno).toBe(3);
 
     const goa = await migrated.trips.get('trip-goa');
     expect(goa?.name).toBe('Goa');
@@ -214,17 +217,21 @@ describe('M1/M2 Dexie database foundation & migrations', () => {
       '2026-12-02T02:00:00.000Z',
     );
 
-    // Categories and expenses preserved verbatim.
+    // Categories and expenses preserved verbatim, with paymentMode backfilled to null.
     expect((await migrated.categories.get('cat_custom'))?.name).toBe('Surf Gear');
-    expect((await migrated.expenses.get('exp-1'))?.totalAmountMinor).toBe(120000);
+    const migratedExpense = await migrated.expenses.get('exp-1');
+    expect(migratedExpense?.totalAmountMinor).toBe(120000);
+    expect(migratedExpense?.paymentMode).toBeNull();
+    expect(await migrated.cashPoolContributions.count()).toBe(0);
+    expect(await migrated.expenseFundingAllocations.count()).toBe(0);
     migrated.close();
   });
 
-  it('rolls back a failed future v2 -> v3 migration without losing v2 records', async () => {
+  it('rolls back a failed future v3 -> v4 migration without losing v3 records', async () => {
     const dbName = nextDbName();
-    const v2 = createDatabase(dbName);
-    await v2.open();
-    await v2.trips.put({
+    const v3 = createDatabase(dbName);
+    await v3.open();
+    await v3.trips.put({
       id: 'trip-safe',
       name: 'Coorg',
       description: 'Coffee estate weekend',
@@ -236,24 +243,25 @@ describe('M1/M2 Dexie database foundation & migrations', () => {
       updatedAt: '2026-12-10T00:00:00.000Z',
       archivedAt: null,
     });
-    v2.close();
+    v3.close();
 
-    const failingV3 = new Dexie(dbName);
-    failingV3.version(1).stores(V1_STORES);
-    failingV3.version(2).stores(V2_STORES);
-    failingV3
-      .version(3)
-      .stores(V2_STORES)
+    const failingV4 = new Dexie(dbName);
+    failingV4.version(1).stores(V1_STORES);
+    failingV4.version(2).stores(V2_STORES);
+    failingV4.version(3).stores(V3_STORES);
+    failingV4
+      .version(4)
+      .stores(V3_STORES)
       .upgrade(async () => {
-        throw new Error('Simulated v3 migration failure');
+        throw new Error('Simulated v4 migration failure');
       });
 
-    await expect(failingV3.open()).rejects.toThrow('Simulated v3 migration failure');
-    failingV3.close();
+    await expect(failingV4.open()).rejects.toThrow('Simulated v4 migration failure');
+    failingV4.close();
 
     const reopened = createDatabase(dbName);
     await reopened.open();
-    expect(reopened.verno).toBe(2);
+    expect(reopened.verno).toBe(3);
     const intactTrip = await reopened.trips.get('trip-safe');
     expect(intactTrip?.name).toBe('Coorg');
     expect(intactTrip?.description).toBe('Coffee estate weekend');

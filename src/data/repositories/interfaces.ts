@@ -4,15 +4,23 @@ import type {
 } from '../../domain/backup/backupV2Types';
 import type {
   BackupEnvelopeV1,
+  CashPoolContribution,
   Category,
   EntityId,
   Expense,
+  ExpenseFundingAllocation,
   ExpenseParticipant,
+  ExpensePaymentMode,
   Friend,
   Settlement,
   Trip,
   TripFriend,
 } from '../../domain/entities/types';
+import type {
+  CashPoolContributionInput,
+  CashPoolContributionUpdateInput,
+  ExpenseFundingAllocationInput,
+} from '../../domain/cashPool/cashPoolEngine';
 import type { ExpenseInput } from '../../domain/expenses/moneyAndSplits';
 import type {
   DuplicateSettlementCandidate,
@@ -84,6 +92,12 @@ export interface ExpenseWithParticipants {
   readonly participants: readonly ExpenseParticipant[];
 }
 
+export interface ExpenseFundingOptions {
+  /** On create, omitted defaults to explicit null. On update, omitting fundingOptions preserves existing paymentMode & allocations (unless totalAmountMinor changed). */
+  readonly paymentMode?: ExpensePaymentMode | null;
+  readonly fundingAllocations?: readonly ExpenseFundingAllocationInput[];
+}
+
 export interface ExpenseRepository {
   getWithParticipants(expenseId: EntityId): Promise<ExpenseWithParticipants | undefined>;
   listByTrip(tripId: EntityId, includeDeleted?: boolean): Promise<readonly Expense[]>;
@@ -91,11 +105,46 @@ export interface ExpenseRepository {
     tripId: EntityId,
     includeDeleted?: boolean,
   ): Promise<readonly ExpenseWithParticipants[]>;
-  create(input: ExpenseInput): Promise<ExpenseWithParticipants>;
-  update(expenseId: EntityId, input: ExpenseInput): Promise<ExpenseWithParticipants>;
+  create(
+    input: ExpenseInput,
+    fundingOptions?: ExpenseFundingOptions,
+  ): Promise<ExpenseWithParticipants>;
+  update(
+    expenseId: EntityId,
+    input: ExpenseInput,
+    fundingOptions?: ExpenseFundingOptions,
+  ): Promise<ExpenseWithParticipants>;
   softDelete(expenseId: EntityId): Promise<Expense>;
   restore(expenseId: EntityId): Promise<Expense>;
-  saveAtomic(record: ExpenseWithParticipants): Promise<void>;
+  saveAtomic(
+    record: ExpenseWithParticipants,
+    fundingAllocations?: readonly ExpenseFundingAllocationInput[],
+  ): Promise<void>;
+}
+
+export interface CashPoolRepository {
+  getContributionById(id: EntityId): Promise<CashPoolContribution | undefined>;
+  listContributionsByTrip(
+    tripId: EntityId,
+    includeDeleted?: boolean,
+  ): Promise<readonly CashPoolContribution[]>;
+  listContributionsByTripAndFriend(
+    tripId: EntityId,
+    friendId: EntityId,
+    includeDeleted?: boolean,
+  ): Promise<readonly CashPoolContribution[]>;
+  listAllocationsByExpense(expenseId: EntityId): Promise<readonly ExpenseFundingAllocation[]>;
+  listAllocationsByTrip(tripId: EntityId): Promise<readonly ExpenseFundingAllocation[]>;
+  createContribution(
+    input: CashPoolContributionInput,
+    idempotencyId?: EntityId,
+  ): Promise<CashPoolContribution>;
+  updateContribution(
+    id: EntityId,
+    input: CashPoolContributionUpdateInput,
+  ): Promise<CashPoolContribution>;
+  softDeleteContribution(id: EntityId): Promise<CashPoolContribution>;
+  restoreContribution(id: EntityId): Promise<CashPoolContribution>;
 }
 
 export interface SettlementRepository {
@@ -133,6 +182,8 @@ export interface DatabaseTableCounts {
   readonly expenses: number;
   readonly expenseParticipants: number;
   readonly settlements: number;
+  readonly cashPoolContributions: number;
+  readonly expenseFundingAllocations: number;
 }
 
 export interface DatabaseHealthSnapshot {

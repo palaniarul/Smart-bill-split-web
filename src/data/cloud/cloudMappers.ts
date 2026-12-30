@@ -329,6 +329,7 @@ export function reconstructSharedLedger(
       splitMethod: exp.splitMethod,
       categoryId: exp.categoryId,
       notes: exp.notes,
+      paymentMode: null,
       createdAt: exp.createdAt,
       updatedAt: exp.updatedAt,
       deletedAt: exp.deletedAt,

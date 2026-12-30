@@ -159,7 +159,7 @@ class SimulatedHistory {
 
 const mockHealth: DatabaseHealthSnapshot = {
   databaseName: 'smart-split-bills-db',
-  schemaVersion: 2,
+  schemaVersion: 3,
   counts: {
     trips: 2,
     friends: 2,
@@ -168,6 +168,8 @@ const mockHealth: DatabaseHealthSnapshot = {
     expenses: 1,
     expenseParticipants: 2,
     settlements: 0,
+    cashPoolContributions: 0,
+    expenseFundingAllocations: 0,
   },
 };
 
@@ -232,6 +234,7 @@ const sampleExpense: Expense = {
   payerFriendId: 'friend-1',
   expenseDate: '2026-12-01',
   splitMethod: 'EQUAL',
+  paymentMode: null,
   categoryId: 'cat-food',
   notes: null,
   deletedAt: null,

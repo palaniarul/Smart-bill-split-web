@@ -2,8 +2,10 @@ import Dexie, { type Table } from 'dexie';
 import {
   DEFAULT_CATEGORIES,
   inferDefaultCurrencyExponent,
+  type CashPoolContribution,
   type Category,
   type Expense,
+  type ExpenseFundingAllocation,
   type ExpenseParticipant,
   type Friend,
   type Settlement,
@@ -16,7 +18,7 @@ import {
 } from '../coordination/ledgerCoordinator';
 
 export const DEFAULT_DATABASE_NAME = 'smart-split-bills-db';
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export interface MigrationDescriptor {
   readonly version: number;
@@ -38,6 +40,11 @@ export const SCHEMA_MIGRATIONS: readonly MigrationDescriptor[] = [
     version: 2,
     description:
       'M2 trip & friend management: add tripFriends join table for multi-trip friend participation, add optional Trip.description and Trip.currencyExponent, make Trip.startDate nullable, and backfill v1 friend.tripId links non-destructively.',
+  },
+  {
+    version: 3,
+    description:
+      'Stage 3 Cash Pool & payment modes: add cashPoolContributions and expenseFundingAllocations stores (zero nullable compound indexes), and explicitly default Expense.paymentMode to null on existing records.',
   },
 ] as const;
 
@@ -62,6 +69,19 @@ export const V2_STORES = {
   expenseParticipants: 'id, expenseId, friendId, &[expenseId+friendId]',
   settlements:
     'id, tripId, fromFriendId, toFriendId, settlementDate, deletedAt, [tripId+deletedAt+settlementDate], [tripId+fromFriendId+toFriendId+amountMinor+settlementDate]',
+} as const;
+
+/**
+ * Dexie v3 schema (9 stores total).
+ * Strictly avoids indexing nullable fields (`deletedAt`, `contributorFriendId`,
+ * `paymentMethod`, `paymentMode`) on the two new Cash Pool stores.
+ */
+export const V3_STORES = {
+  ...V2_STORES,
+  cashPoolContributions:
+    'id, tripId, friendId, contributionDate, [tripId+friendId], [tripId+contributionDate]',
+  expenseFundingAllocations:
+    'id, expenseId, tripId, sourceType, [tripId+sourceType], [expenseId+sourceType]',
 } as const;
 
 interface LegacyV1Trip {
@@ -95,6 +115,8 @@ export class SmartSplitBillsDB extends Dexie {
   expenses!: Table<Expense, string>;
   expenseParticipants!: Table<ExpenseParticipant, string>;
   settlements!: Table<Settlement, string>;
+  cashPoolContributions!: Table<CashPoolContribution, string>;
+  expenseFundingAllocations!: Table<ExpenseFundingAllocation, string>;
 
   constructor(databaseName: string = DEFAULT_DATABASE_NAME) {
     super(databaseName);
@@ -137,6 +159,19 @@ export class SmartSplitBillsDB extends Dexie {
             }
           }
         }
+      });
+
+    this.version(3)
+      .stores(V3_STORES)
+      .upgrade(async (tx) => {
+        await tx
+          .table('expenses')
+          .toCollection()
+          .modify((expense: Record<string, unknown>) => {
+            if (expense.paymentMode === undefined) {
+              expense.paymentMode = null;
+            }
+          });
       });
 
     this.on('populate', async (tx) => {

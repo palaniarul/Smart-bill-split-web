@@ -15,6 +15,7 @@ import {
 } from '../data/coordination/ledgerCoordinator';
 import { createDatabase } from '../data/database/schema';
 import {
+  DexieCashPoolRepository,
   DexieCategoryRepository,
   DexieDatabaseHealthRepository,
   DexieExpenseRepository,
@@ -51,7 +52,9 @@ const defaultTripRepo = new DexieTripRepository(defaultDb, defaultCoordinator);
 const defaultFriendRepo = new DexieFriendRepository(defaultDb, defaultCoordinator);
 const defaultCategoryRepo = new DexieCategoryRepository(defaultDb);
 const defaultExpenseRepo = new DexieExpenseRepository(defaultDb, defaultCoordinator);
+const defaultCashPoolRepo = new DexieCashPoolRepository(defaultDb, defaultCoordinator);
 const defaultSettlementRepo = new DexieSettlementRepository(defaultDb, defaultCoordinator);
+void defaultCashPoolRepo;
 const loadTripSettlements = (tripId: string) => defaultSettlementRepo.listByTrip(tripId, true);
 
 async function loadRecoveryStatus(): Promise<RecoveryBannerStatus> {
