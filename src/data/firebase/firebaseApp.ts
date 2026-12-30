@@ -7,29 +7,57 @@ import {
   initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../../../firebase-applet-config.json';
+import firebaseAppletConfig from '../../../firebase-applet-config.json';
+
+export interface SplitCircleFirebaseConfig {
+  readonly apiKey: string;
+  readonly authDomain: string;
+  readonly projectId: string;
+  readonly storageBucket: string;
+  readonly messagingSenderId: string;
+  readonly appId: string;
+  readonly measurementId?: string;
+  readonly firestoreDatabaseId: string;
+}
+
+/**
+ * Loads the provisioned AI Studio Firebase config (`firebase-applet-config.json`
+ * targeting `map-radius-171505` and its named Firestore database), with optional
+ * `VITE_FIREBASE_*` environment variable overrides.
+ * Analytics (`getAnalytics`) is intentionally omitted so capability-token share
+ * routes (#/share/<token>) are never reported to third-party analytics.
+ */
+export const FIREBASE_CONFIG: SplitCircleFirebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || firebaseAppletConfig.apiKey,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || firebaseAppletConfig.authDomain,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId,
+  storageBucket:
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || firebaseAppletConfig.storageBucket,
+  messagingSenderId:
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseAppletConfig.messagingSenderId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || firebaseAppletConfig.appId,
+  measurementId:
+    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || firebaseAppletConfig.measurementId || undefined,
+  firestoreDatabaseId:
+    import.meta.env.VITE_FIREBASE_DATABASE_ID || firebaseAppletConfig.firestoreDatabaseId,
+};
 
 let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
 let cachedDb: Firestore | null = null;
 let connectionTestStarted = false;
 
-export const FIREBASE_CONFIG = firebaseConfig;
-
 export function isFirebaseConfigured(): boolean {
   return (
-    typeof firebaseConfig.projectId === 'string' &&
-    firebaseConfig.projectId.length > 0 &&
-    typeof firebaseConfig.apiKey === 'string' &&
-    firebaseConfig.apiKey.length > 0 &&
-    typeof firebaseConfig.firestoreDatabaseId === 'string' &&
-    firebaseConfig.firestoreDatabaseId.length > 0
+    FIREBASE_CONFIG.projectId.length > 0 &&
+    FIREBASE_CONFIG.apiKey.length > 0 &&
+    FIREBASE_CONFIG.firestoreDatabaseId.length > 0
   );
 }
 
 export function getFirebaseApp(): FirebaseApp {
   if (cachedApp) return cachedApp;
-  cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+  cachedApp = getApps().length > 0 ? getApp() : initializeApp(FIREBASE_CONFIG);
   return cachedApp;
 }
 
@@ -40,10 +68,10 @@ export function getFirebaseAuth(): Auth {
 }
 
 /**
- * Always initializes Firestore with the explicit named database ID from
- * firebase-applet-config.json (never falls back to "(default)").
- * Enables auto-detected long polling so proxied/iframe browsers do not hang
- * on WebChannel streaming timeouts.
+ * Initializes Firestore targeting the configured `firestoreDatabaseId` from
+ * `firebase-applet-config.json` (never relies implicitly on `(default)`).
+ * Enables auto-detected long polling for proxy/iframe reliability without
+ * blocking local-first Dexie usage.
  */
 export function getFirebaseDb(): Firestore {
   if (cachedDb) return cachedDb;
@@ -52,10 +80,10 @@ export function getFirebaseDb(): Firestore {
     cachedDb = initializeFirestore(
       firebaseApp,
       { experimentalAutoDetectLongPolling: true },
-      firebaseConfig.firestoreDatabaseId,
+      FIREBASE_CONFIG.firestoreDatabaseId,
     );
   } catch {
-    cachedDb = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+    cachedDb = getFirestore(firebaseApp, FIREBASE_CONFIG.firestoreDatabaseId);
   }
   return cachedDb;
 }

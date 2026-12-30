@@ -40,7 +40,16 @@ export default defineConfig(() => {
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'dexie'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'lucide-react',
+        'dexie',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+      ],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],
@@ -49,6 +58,16 @@ export default defineConfig(() => {
       },
     },
     server: {
+      allowedHosts: [
+        '.run.app',
+        'localhost',
+        '127.0.0.1',
+        ...(process.env.NG_ALLOWED_HOSTS
+          ? process.env.NG_ALLOWED_HOSTS.split(',')
+              .map((h) => h.trim())
+              .filter(Boolean)
+          : []),
+      ],
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
