@@ -43,6 +43,8 @@ interface Slot {
 class SimulatedHistory {
   slots: Slot[] = [];
   cursor = 0;
+  asyncPopState = false;
+  private pendingPopStates: Array<() => void> = [];
   private origPushState: typeof window.history.pushState;
   private origReplaceState: typeof window.history.replaceState;
   private origGo: typeof window.history.go;
@@ -89,10 +91,17 @@ class SimulatedHistory {
       if (target < 0 || target >= this.slots.length) {
         return;
       }
-      this.cursor = target;
-      this.applyLocation();
-      const current = this.slots[this.cursor];
-      window.dispatchEvent(new PopStateEvent('popstate', { state: current?.state ?? null }));
+      const runPop = (): void => {
+        this.cursor = target;
+        this.applyLocation();
+        const current = this.slots[this.cursor];
+        window.dispatchEvent(new PopStateEvent('popstate', { state: current?.state ?? null }));
+      };
+      if (this.asyncPopState) {
+        this.pendingPopStates.push(runPop);
+        return;
+      }
+      runPop();
     };
 
     window.history.back = () => {
@@ -102,6 +111,25 @@ class SimulatedHistory {
     window.history.forward = () => {
       window.history.go(1);
     };
+  }
+
+  flushNextPopState(): boolean {
+    const next = this.pendingPopStates.shift();
+    if (!next) return false;
+    next();
+    return true;
+  }
+
+  flushAllPopStates(): number {
+    let count = 0;
+    while (this.flushNextPopState()) {
+      count += 1;
+    }
+    return count;
+  }
+
+  pendingPopCount(): number {
+    return this.pendingPopStates.length;
   }
 
   simulateExternalHash(targetHash: string): void {
@@ -317,11 +345,16 @@ function makeRepositories() {
 
 function DirtyGuardHarness({
   withOverlay = false,
+  onLeaveAction,
+  exposeGuard,
 }: {
   readonly withOverlay?: boolean;
+  readonly onLeaveAction?: () => void;
+  readonly exposeGuard?: (api: ReturnType<typeof useUnsavedChangesGuard>) => void;
 }): ReactNode {
   const [draft, setDraft] = useState('');
   const guard = useUnsavedChangesGuard(draft.length > 0);
+  exposeGuard?.(guard);
   const overlay1 = useOverlayBackState('ov-1');
   const overlay2 = useOverlayBackState('ov-2');
 
@@ -344,7 +377,10 @@ function DirtyGuardHarness({
           {overlay2.isOpen && <div data-testid="overlay-2">Overlay 2 Open</div>}
         </>
       )}
-      <button type="button" onClick={() => guard.requestNavigation(() => navigateReplace('#/trips'))}>
+      <button
+        type="button"
+        onClick={() => guard.requestNavigation(onLeaveAction ?? (() => navigateReplace('#/trips')))}
+      >
         Leave via UI
       </button>
       <ConfirmDialog
@@ -696,7 +732,7 @@ describe('Stage 1 — Revision 3.1 Back Navigation & Unsaved-Form Protection', (
     expect(window.location.hash).toBe('#/expenses/exp-1/edit');
   });
 
-  it('retryLazyRoute recovers reports and sharedTrip explicitly without falling through to settlements', async () => {
+  it('retryLazyRoute recovers reports explicitly without falling through to settlements', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const repos = makeRepositories();
     const reportsLoader = vi
@@ -838,4 +874,436 @@ describe('Stage 1 — Revision 3.1 Back Navigation & Unsaved-Form Protection', (
     fireEvent.change(reportSelect, { target: { value: 'trip-b' } });
     expect(reportsReplace).toHaveBeenCalledWith('#/reports/trip/trip-b');
   });
+});
+
+describe('Stage 1.1 — A-4, A-5 Remediation & Lazy-Route Retry Coverage', () => {
+  let sim: SimulatedHistory;
+
+  beforeEach(() => {
+    sim = new SimulatedHistory('#/trips', null);
+    ensureInitialHistoryState('#/trips');
+  });
+
+  afterEach(() => {
+    sim.restore();
+    vi.restoreAllMocks();
+  });
+
+  function assertBeforeUnloadBlocked(): void {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  }
+
+  it('A-4: same ssbIndex with different ssbEntryId and different hash restores in place without pushState or truncation', () => {
+    navigatePush('#/expenses/trip/trip-a/new');
+    navigatePush('#/expenses/exp-1');
+    act(() => {
+      window.history.back();
+    });
+    const snapBefore = sim.snapshot();
+    expect(snapBefore.hashes).toEqual([
+      '#/trips',
+      '#/expenses/trip/trip-a/new',
+      '#/expenses/exp-1',
+    ]);
+    expect(snapBefore.cursor).toBe(1);
+
+    const pushSpy = vi.spyOn(window.history, 'pushState');
+    const goSpy = vi.spyOn(window.history, 'go');
+
+    render(<DirtyGuardHarness />);
+    const input = screen.getByLabelText('Draft text');
+    fireEvent.change(input, { target: { value: 'Foreign slot test' } });
+
+    const foreignState: SsbHistoryState = {
+      ssbEntryId: 'ssb-foreign',
+      ssbIndex: 1,
+      ssbHash: '#/expenses/exp-1',
+      ssbOverlay: null,
+    };
+
+    // Keep Editing preserves draft, history stack, and forward entry without pushState or go(0).
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate', { state: foreignState }));
+    });
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(goSpy).not.toHaveBeenCalledWith(0);
+    expect(sim.snapshot()).toEqual(snapBefore);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep Editing' }));
+    expect(input).toHaveValue('Foreign slot test');
+    expect(sim.snapshot()).toEqual(snapBefore);
+
+    // Discard navigates to the intended destination in place without creating duplicates or calling pushState.
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate', { state: foreignState }));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('#/expenses/exp-1');
+    expect(sim.snapshot().hashes).toHaveLength(3);
+    expect(sim.snapshot().cursor).toBe(1);
+    expect(sim.snapshot().hashes[2]).toBe('#/expenses/exp-1');
+  });
+
+  it('A-4: same ssbIndex with different ssbEntryId and same hash restores in place and keeps dirty guard armed after Discard', () => {
+    navigatePush('#/expenses/trip/trip-a/new');
+    navigatePush('#/expenses/exp-1');
+    act(() => {
+      window.history.back();
+    });
+    const snapBefore = sim.snapshot();
+    const pushSpy = vi.spyOn(window.history, 'pushState');
+
+    render(<DirtyGuardHarness />);
+    const input = screen.getByLabelText('Draft text');
+    fireEvent.change(input, { target: { value: 'Same hash foreign' } });
+
+    const foreignSameHash: SsbHistoryState = {
+      ssbEntryId: 'ssb-foreign-same',
+      ssbIndex: 1,
+      ssbHash: '#/expenses/trip/trip-a/new',
+      ssbOverlay: null,
+    };
+
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate', { state: foreignSameHash }));
+    });
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+    expect(pushSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('#/expenses/trip/trip-a/new');
+    expect(sim.snapshot()).toEqual(snapBefore);
+
+    // Guard and beforeunload remain active, including after a subsequent edit.
+    assertBeforeUnloadBlocked();
+    fireEvent.change(input, { target: { value: 'Same hash edited again' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+  });
+
+  it('A-5: confirmDiscard() with no pending action does not disarm guard or beforeunload', () => {
+    let guardApi: ReturnType<typeof useUnsavedChangesGuard> | undefined;
+    render(<DirtyGuardHarness exposeGuard={(api) => { guardApi = api; }} />);
+    const input = screen.getByLabelText('Draft text');
+    fireEvent.change(input, { target: { value: 'Keep safe' } });
+
+    act(() => {
+      guardApi?.confirmDiscard();
+    });
+
+    assertBeforeUnloadBlocked();
+    fireEvent.change(input, { target: { value: 'Keep safe edited' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+  });
+
+  it('A-5: external same-hash Discard keeps dirty guard, beforeunload, and subsequent edits protected', () => {
+    navigatePush('#/expenses/trip/trip-a/new');
+    render(<DirtyGuardHarness />);
+    const input = screen.getByLabelText('Draft text');
+    fireEvent.change(input, { target: { value: 'External same' } });
+
+    act(() => {
+      sim.simulateExternalHash('#/expenses/trip/trip-a/new');
+    });
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(window.location.hash).toBe('#/expenses/trip/trip-a/new');
+    assertBeforeUnloadBlocked();
+
+    fireEvent.change(input, { target: { value: 'External same updated' } });
+    act(() => {
+      window.history.back();
+    });
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+  });
+
+  it('A-5: in-app same-hash no-op Discard re-arms guard, beforeunload, and subsequent edits', () => {
+    navigatePush('#/expenses/trip/trip-a/new');
+    render(
+      <DirtyGuardHarness
+        onLeaveAction={() => {
+          navigateReplace('#/expenses/trip/trip-a/new');
+        }}
+      />,
+    );
+    const input = screen.getByLabelText('Draft text');
+    fireEvent.change(input, { target: { value: 'No-op leave' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+
+    expect(window.location.hash).toBe('#/expenses/trip/trip-a/new');
+    assertBeforeUnloadBlocked();
+
+    fireEvent.change(input, { target: { value: 'No-op leave v2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+  });
+
+  it('A-5: in-app navigation action that throws re-arms guard and beforeunload', () => {
+    navigatePush('#/expenses/trip/trip-a/new');
+    let guardApi: ReturnType<typeof useUnsavedChangesGuard> | undefined;
+    render(
+      <DirtyGuardHarness
+        exposeGuard={(api) => {
+          guardApi = api;
+        }}
+        onLeaveAction={() => {
+          throw new Error('Navigation boom');
+        }}
+      />,
+    );
+    const input = screen.getByLabelText('Draft text');
+    fireEvent.change(input, { target: { value: 'Throw test' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+
+    expect(() => {
+      act(() => {
+        guardApi?.confirmDiscard();
+      });
+    }).toThrow('Navigation boom');
+
+    assertBeforeUnloadBlocked();
+    fireEvent.change(input, { target: { value: 'Throw test v2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+  });
+
+  it('A-5: successful synchronous in-app navigation clears stale one-shot permission', () => {
+    navigatePush('#/expenses/trip/trip-a/new');
+    render(
+      <DirtyGuardHarness
+        onLeaveAction={() => {
+          navigateReplace('#/balances');
+        }}
+      />,
+    );
+    const input = screen.getByLabelText('Draft text');
+    fireEvent.change(input, { target: { value: 'Sync nav' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+
+    expect(window.location.hash).toBe('#/balances');
+    expect(sim.snapshot().hashes).toEqual(['#/trips', '#/balances']);
+    assertBeforeUnloadBlocked();
+
+    fireEvent.change(input, { target: { value: 'Sync nav v2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+  });
+
+  it('A-5: asynchronous history.back() Discard permits its single expected popstate without double prompt', () => {
+    navigatePush('#/expenses/trip/trip-a');
+    navigatePush('#/expenses/trip/trip-a/new');
+    sim.asyncPopState = true;
+
+    const observed: string[] = [];
+    const unsubscribe = subscribeNavigation((hash) => observed.push(hash));
+
+    render(
+      <DirtyGuardHarness
+        onLeaveAction={() => {
+          navigateBackOrFallback('#/expenses/trip/trip-a');
+        }}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('Draft text'), { target: { value: 'Async back' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+
+    expect(sim.pendingPopCount()).toBe(1);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(observed).toEqual([]);
+
+    // Async popstate arrives and is permitted ONCE without reopening Discard dialog.
+    act(() => {
+      expect(sim.flushNextPopState()).toBe(true);
+    });
+    expect(window.location.hash).toBe('#/expenses/trip/trip-a');
+    expect(observed).toEqual(['#/expenses/trip/trip-a']);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // Permission is already consumed: a subsequent back pop is guarded again.
+    act(() => {
+      window.history.back();
+      sim.flushAllPopStates();
+    });
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+
+    unsubscribe();
+  });
+
+  it('A-5: asynchronous history.go(-2) Discard permits only its expected destination index', () => {
+    navigatePush('#/expenses/trip/trip-a');
+    navigatePush('#/expenses/trip/trip-a/new');
+    sim.asyncPopState = true;
+
+    const observed: string[] = [];
+    const unsubscribe = subscribeNavigation((hash) => observed.push(hash));
+
+    render(
+      <DirtyGuardHarness
+        onLeaveAction={() => {
+          window.history.go(-2);
+        }}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('Draft text'), { target: { value: 'Async go' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave via UI' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(sim.pendingPopCount()).toBe(1);
+
+    act(() => {
+      sim.flushNextPopState();
+    });
+    expect(window.location.hash).toBe('#/trips');
+    expect(observed).toEqual(['#/trips']);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    unsubscribe();
+  });
+
+  it('A-5: tracked Discard consumes permission only on the expected entry and blocks unrelated popstate', () => {
+    navigatePush('#/expenses/trip/trip-a');
+    navigatePush('#/expenses/trip/trip-a/new');
+    const observed: string[] = [];
+    const unsubscribe = subscribeNavigation((hash) => observed.push(hash));
+
+    render(<DirtyGuardHarness />);
+    fireEvent.change(screen.getByLabelText('Draft text'), { target: { value: 'Unrelated pop' } });
+
+    // Trigger tracked Back -> restore -> open Discard dialog.
+    act(() => {
+      window.history.back();
+    });
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+
+    // Enable async mode so Discard queues history.go(-1) without firing yet.
+    sim.asyncPopState = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(sim.pendingPopCount()).toBe(1);
+
+    // An unrelated popstate arrives before the queued expected popstate: MUST be blocked.
+    const unrelatedState: SsbHistoryState = {
+      ssbEntryId: 'ssb-unrelated',
+      ssbIndex: 0,
+      ssbHash: '#/trips',
+      ssbOverlay: null,
+    };
+    act(() => {
+      window.dispatchEvent(new PopStateEvent('popstate', { state: unrelatedState }));
+    });
+    expect(observed).toEqual([]);
+
+    // Drain any queued restore hops; the unrelated entry did NOT bypass the guard.
+    act(() => {
+      sim.flushAllPopStates();
+    });
+    expect(observed).toEqual([]);
+    expect(window.location.hash).toBe('#/expenses/trip/trip-a/new');
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+
+    unsubscribe();
+  });
+
+  it('A-5: expected tracked Discard popstate consumes permission exactly once', () => {
+    navigatePush('#/expenses/trip/trip-a');
+    navigatePush('#/expenses/trip/trip-a/new');
+    const observed: string[] = [];
+    const unsubscribe = subscribeNavigation((hash) => observed.push(hash));
+
+    render(<DirtyGuardHarness />);
+    fireEvent.change(screen.getByLabelText('Draft text'), { target: { value: 'Once only' } });
+
+    act(() => {
+      window.history.back();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+
+    expect(window.location.hash).toBe('#/expenses/trip/trip-a');
+    expect(observed).toEqual(['#/expenses/trip/trip-a']);
+
+    // Form still mounted (harness) and dirty: next popstate must be blocked again.
+    act(() => {
+      window.history.back();
+    });
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+    expect(observed).toEqual(['#/expenses/trip/trip-a']);
+
+    unsubscribe();
+  });
+
+  it.each([
+    { routeKey: 'backup' as const, initialHash: '#/backup', unrelatedKey: 'settlements' as const },
+    { routeKey: 'balances' as const, initialHash: '#/balances', unrelatedKey: 'settlements' as const },
+    { routeKey: 'expenses' as const, initialHash: '#/expenses', unrelatedKey: 'settlements' as const },
+    { routeKey: 'reports' as const, initialHash: '#/reports', unrelatedKey: 'settlements' as const },
+    { routeKey: 'settlements' as const, initialHash: '#/settlements', unrelatedKey: 'reports' as const },
+    { routeKey: 'sharedTrip' as const, initialHash: '#/share/tok-123', unrelatedKey: 'settlements' as const },
+  ])(
+    'retryLazyRoute explicitly recovers $routeKey at $initialHash without calling $unrelatedKey',
+    async ({ routeKey, initialHash, unrelatedKey }) => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const repos = makeRepositories();
+      const backupService = {
+        isWebLocksSupported: () => true,
+        getRecoveryStatus: vi.fn(async () => ({ kind: 'ok' as const })),
+        getCurrentCounts: vi.fn(async () => mockHealth.counts),
+        exportBackup: vi.fn(),
+        prepareImportFromFile: vi.fn(),
+        executeRestore: vi.fn(),
+        replayRecovery: vi.fn(),
+        reloadApp: vi.fn(),
+      };
+
+      const targetLoader = vi
+        .fn()
+        .mockRejectedValueOnce(new Error(`${routeKey} chunk failed`))
+        .mockResolvedValueOnce({ default: () => <div>Recovered {routeKey} Module</div> });
+      const unrelatedLoader = vi.fn(async () => ({
+        default: () => <div>Wrong {unrelatedKey} Module</div>,
+      }));
+
+      sim.restore();
+      sim = new SimulatedHistory(initialHash, null);
+      ensureInitialHistoryState(initialHash);
+
+      render(
+        <AppShell
+          loadHealthSnapshot={async () => mockHealth}
+          backupService={backupService}
+          initialHash={initialHash}
+          lazyLoaders={{
+            [routeKey]: targetLoader,
+            [unrelatedKey]: unrelatedLoader,
+          }}
+          {...repos}
+        />,
+      );
+
+      const retryBtn = await screen.findByRole('button', { name: /retry/i });
+      expect(targetLoader).toHaveBeenCalledTimes(1);
+      expect(unrelatedLoader).not.toHaveBeenCalled();
+
+      fireEvent.click(retryBtn);
+
+      expect(await screen.findByText(`Recovered ${routeKey} Module`)).toBeVisible();
+      expect(targetLoader).toHaveBeenCalledTimes(2);
+      expect(unrelatedLoader).not.toHaveBeenCalled();
+      consoleSpy.mockRestore();
+    },
+  );
 });

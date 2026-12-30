@@ -36,6 +36,10 @@ type PendingTraversal =
       readonly targetHash: string;
     }
   | {
+      readonly kind: 'same_slot';
+      readonly targetHash: string;
+    }
+  | {
       readonly kind: 'external';
       readonly targetHash: string;
     }
@@ -52,7 +56,8 @@ type InternalGuardState =
     }
   | {
       readonly mode: 'ALLOW_DISCARD_TRAVERSAL';
-      readonly expectEntryId: string;
+      readonly expectEntryId: string | null;
+      readonly expectIndex: number | null;
     };
 
 interface ActiveDirtyGuard {
@@ -415,28 +420,114 @@ export function useUnsavedChangesGuard(isDirty: boolean): UnsavedChangesGuardApi
     const pending = pendingTraversalRef.current;
     pendingTraversalRef.current = null;
     setConfirmOpen(false);
-    allowOnceRef.current = true;
 
     if (!pending) {
+      // Never disarm the guard when no pending traversal exists.
       return;
     }
 
     if (pending.kind === 'in_app') {
       internalGuardRef.current = null;
-      pending.action();
+      if (typeof window === 'undefined') {
+        try {
+          allowOnceRef.current = true;
+          pending.action();
+        } finally {
+          allowOnceRef.current = false;
+        }
+        return;
+      }
+
+      const historyObj = window.history;
+      const hasOwnBack = Object.prototype.hasOwnProperty.call(historyObj, 'back');
+      const hasOwnGo = Object.prototype.hasOwnProperty.call(historyObj, 'go');
+      const origBack = historyObj.back;
+      const origGo = historyObj.go;
+      let initiatedAsyncPop = false;
+      let actionThrew = false;
+
+      const armExpectedPop = (delta: number): void => {
+        if (initiatedAsyncPop || !Number.isInteger(delta) || delta === 0) {
+          return;
+        }
+        const current = readSsbHistoryState() ?? lastObservedState;
+        initiatedAsyncPop = true;
+        internalGuardRef.current = {
+          mode: 'ALLOW_DISCARD_TRAVERSAL',
+          expectEntryId: null,
+          expectIndex: current ? current.ssbIndex + delta : null,
+        };
+      };
+
+      historyObj.back = () => {
+        armExpectedPop(-1);
+        origBack.call(historyObj);
+      };
+      historyObj.go = (delta?: number) => {
+        if (typeof delta === 'number') {
+          armExpectedPop(delta);
+        }
+        origGo.call(historyObj, delta);
+      };
+
+      try {
+        allowOnceRef.current = true;
+        pending.action();
+      } catch (error) {
+        actionThrew = true;
+        throw error;
+      } finally {
+        if (hasOwnBack) {
+          historyObj.back = origBack;
+        } else {
+          delete (historyObj as { back?: unknown }).back;
+        }
+        if (hasOwnGo) {
+          historyObj.go = origGo;
+        } else {
+          delete (historyObj as { go?: unknown }).go;
+        }
+        allowOnceRef.current = false;
+        if (!initiatedAsyncPop || actionThrew) {
+          internalGuardRef.current = null;
+        }
+      }
+      return;
+    }
+
+    if (pending.kind === 'same_slot') {
+      internalGuardRef.current = null;
+      const formEntry = formEntryRef.current;
+      if (!formEntry || pending.targetHash === formEntry.ssbHash) {
+        // Same-hash same-slot collision: stay on form and keep guard armed.
+        allowOnceRef.current = false;
+        return;
+      }
+      try {
+        allowOnceRef.current = true;
+        navigateReplace(pending.targetHash);
+      } finally {
+        allowOnceRef.current = false;
+      }
       return;
     }
 
     if (pending.kind === 'external') {
       internalGuardRef.current = null;
-      navigateReplace(pending.targetHash);
+      try {
+        allowOnceRef.current = true;
+        navigateReplace(pending.targetHash);
+      } finally {
+        allowOnceRef.current = false;
+      }
       return;
     }
 
-    // Tracked Back/Forward: travel directly to the original intended entry with zero duplicates.
+    // Tracked Back/Forward: authorize ONLY the exact intended destination entry.
     internalGuardRef.current = {
       mode: 'ALLOW_DISCARD_TRAVERSAL',
       expectEntryId: pending.targetEntryId,
+      expectIndex: null,
     };
     window.history.go(pending.delta);
   }, []);
@@ -459,16 +550,25 @@ export function useUnsavedChangesGuard(isDirty: boolean): UnsavedChangesGuardApi
         const internal = internalGuardRef.current;
         const formEntry = formEntryRef.current;
 
-        // 1. Completing an approved Discard traversal: let navigation proceed once.
+        // 1. Completing an approved Discard traversal: let navigation proceed ONLY for the expected entry.
         if (internal?.mode === 'ALLOW_DISCARD_TRAVERSAL') {
-          if (nextState && nextState.ssbEntryId === internal.expectEntryId) {
-            internalGuardRef.current = null;
-            allowOnceRef.current = false;
-            return false;
-          }
+          const matchesEntryId =
+            internal.expectEntryId !== null &&
+            nextState !== null &&
+            nextState.ssbEntryId === internal.expectEntryId;
+          const matchesIndex =
+            internal.expectEntryId === null &&
+            internal.expectIndex !== null &&
+            nextState !== null &&
+            nextState.ssbIndex === internal.expectIndex;
+
           internalGuardRef.current = null;
           allowOnceRef.current = false;
-          return false;
+
+          if (matchesEntryId || matchesIndex) {
+            return false;
+          }
+          // Unrelated popstate must NOT bypass the dirty guard; fall through to normal checks.
         }
 
         // 2. Completing a RESTORING_FORM hop back to the dirty form slot.
@@ -525,24 +625,36 @@ export function useUnsavedChangesGuard(isDirty: boolean): UnsavedChangesGuardApi
             return false;
           }
 
-          if (delta !== 0) {
-            // Preserve the first pending traversal across repeated Back presses while dialog is open.
+          if (delta === 0) {
+            // Same ssbIndex with a different ssbEntryId (e.g., external replaceState or synthetic state):
+            // restore formEntry IN PLACE with replaceState — never fall through to pushState,
+            // never truncate forward history, and never call history.go(0).
+            const targetHash = normalizeHash(nextState.ssbHash || rawHash);
             if (!pendingTraversalRef.current) {
-              pendingTraversalRef.current = {
-                kind: 'tracked',
-                delta,
-                targetEntryId: nextState.ssbEntryId,
-                targetHash: nextState.ssbHash,
-              };
+              pendingTraversalRef.current = { kind: 'same_slot', targetHash };
             }
-            internalGuardRef.current = {
-              mode: 'RESTORING_FORM',
-              expectEntryId: formEntry.ssbEntryId,
-              attempts: 1,
-            };
-            window.history.go(-delta);
+            window.history.replaceState(formEntry, '', formEntry.ssbHash);
+            lastObservedState = formEntry;
+            setConfirmOpen(true);
             return true;
           }
+
+          // Preserve the first pending traversal across repeated Back presses while dialog is open.
+          if (!pendingTraversalRef.current) {
+            pendingTraversalRef.current = {
+              kind: 'tracked',
+              delta,
+              targetEntryId: nextState.ssbEntryId,
+              targetHash: nextState.ssbHash,
+            };
+          }
+          internalGuardRef.current = {
+            mode: 'RESTORING_FORM',
+            expectEntryId: formEntry.ssbEntryId,
+            attempts: 1,
+          };
+          window.history.go(-delta);
+          return true;
         }
 
         // 6. Untracked entry fallback (missing ssbIndex/ssbEntryId).

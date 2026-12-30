@@ -274,3 +274,18 @@ No application code, test file, or config has been modified. Recommended smalles
 3. Re-run `bun run lint`, `bun run typecheck:tests`, `bun run test`, and `bun run build`, update Stage 1 reports, and re-present for owner acceptance.
 
 *(Awaiting owner review and authorization.)*
+
+---
+
+## 6. Revision Addendum — Stage 1.1 Remediation Status (`2026-12-30`)
+
+*Owner authorized **Stage 1.1 only** after this read-only assessment was recorded. Original sections 1–5 above are preserved verbatim as historical record.*
+
+| Assessment Item | Stage 1.1 Status | Verification Evidence |
+| --- | --- | --- |
+| **Finding A-4:** `delta === 0` with different `ssbEntryId` | **FIXED & TESTED** | Explicit `same_slot` handling via `replaceState(formEntry, '', formEntry.ssbHash)` in `src/app/navigation.ts`; 2 new regression tests passing (different-hash and same-hash variants). |
+| **Finding A-5:** `allowOnceRef` stuck `true` after no-op Discard | **FIXED & TESTED** | Deterministic one-shot permission lifecycle in `src/app/navigation.ts` (`!pending`, synchronous `external`/`same_slot`/`in_app`, throwing action, scoped `back`/`go` tracking for async `popstate`, strict `ALLOW_DISCARD_TRAVERSAL` matching — also closing **A-6**); 9 new regression tests passing. |
+| **Lazy-route retry tests** (`backup`, `balances`, `expenses`, `reports`, `settlements`, `sharedTrip`) | **FIXED & TESTED** | Misleading Test #13 title corrected; 6/6 parameterized retry tests added (including `sharedTrip` at `#/share/tok-123`); `tests/unit/routeErrorBoundary.test.tsx` preserved intact. |
+
+See `docs/reports/upgrades/stage-1.1-remediation-report.md`, `stage-1.1-test-report.md`, and `stage-1.1-audit-report.md`. Formal owner acceptance of Stage 1 remains **pending** (`stage-1-acceptance.md` not created).
+

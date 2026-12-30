@@ -69,3 +69,20 @@ All 14 automated tests run against a deterministic `SimulatedHistory` harness mi
 - [ ] **`allowOnceRef` Reset on No-Op Discard:** Not currently covered by an automated test (identified as Medium finding in `stage-1-audit-report.md`).
 - [ ] **`retryLazyRoute` Test Coverage Note:** Test #13 explicitly mocks and asserts `reports` recovery (ensuring `settlements` is not called); explicit mock-failure assertions for `sharedTrip`, `backup`, `balances`, and `expenses` were inspected by code audit rather than individually executed in Test #13.
 - [ ] **No Git History Proof:** Test results confirm runtime behavior, not Git-diff isolation against an upstream commit.
+
+---
+
+## 5. Addendum — Stage 1.1 Navigation Hardening (`2026-12-30`)
+
+*Original Stage 1 results in Sections 1–4 above are preserved verbatim.*
+
+Following owner authorization for **Stage 1.1 only** (A-4, A-5, and lazy-route retry test coverage), fresh verification commands were executed on `2026-12-30`:
+
+- `bun run lint` (`tsc --noEmit`): **exit `0`** (clean)
+- `bun run typecheck:tests` (`tsc --noEmit -p tsconfig.test.json`): **exit `0`** (clean)
+- `bun run test tests/unit/navigationAndBack.test.tsx tests/unit/routeErrorBoundary.test.tsx`: **exit `0`** — `2/2` files, `35/35` tests (`31` + `4`)
+- `bun run test` (full suite): **exit `0`** — `26/26` files, **`179/179` tests** (`+17` over Stage 1's `162`; `46.19s`)
+- `bun run build` (`vite build`): **exit `0`** (`1.74s`, `1736` modules; `dist/assets/index-B23j3wzU.js 1,348.18 kB`, pre-existing `>500 kB` chunk warning)
+
+The A-4, A-5, and `retryLazyRoute` test-coverage items noted in Section 4.2 are now covered by automated regression tests; full details are recorded in `docs/reports/upgrades/stage-1.1-test-report.md`. Formal owner acceptance of Stage 1 remains **pending**.
+
