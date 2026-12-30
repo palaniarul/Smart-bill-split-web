@@ -1,12 +1,20 @@
-# SplitCircle — Revision 3 Final Technical Design Review
+# SplitCircle — Revision 3 Final Technical Design Review *(Updated: Revision 3.1 Final Clarification Addendum)*
 
 **Application:** SplitCircle (`Smart Split Bills`)  
 **Live deployment:** `https://splitcircle-av.vercel.app/`  
-**Review date:** 2026-12-30  
+**Review date:** 2026-12-30 *(Revision 3.1 Addendum: 2026-12-30)*  
 **Document location:** `docs/reports/upgrades/SPLITCIRCLE_REVISION_3_FINAL_TECHNICAL_DESIGN_REVIEW.md`  
-**Supersedes:** Revision 2 Technical Design Review (2026-12-29)  
+**Supersedes:** Revision 2 Technical Design Review (2026-12-29) and incorporates Revision 3.1 clarifications  
 **Review type:** **READ-ONLY DESIGN REVIEW AND DOCUMENTATION UPDATE ONLY**  
 **Authorization:** Zero application source files, Dexie schemas, migrations, dependencies, Firebase files/rules/env, cloud mappers, Vercel configs, or Git branches were modified.
+
+### Revision 3.1 Clarification Summary (4 Targeted Updates)
+| # | Clarification | Affected Sections |
+|---|---|---|
+| **3.1-1** | **Deterministic dirty-form Back/Forward algorithm** replacing `pushState` + `navigateReplace` with `ssbEntryId` + `ssbIndex` identity tracking and `history.go(-delta)` restoration (zero duplicate entries after Discard), plus 6 explicit history-stack traces and testable criteria. | Sections 9.1, 16, 17 (Stage 1), 18 (row 15) |
+| **3.1-2** | **Protect `src/domain/expenses/moneyAndSplits.ts` completely untouched** — remove it from Stage 3 expected modified files; pass `paymentMode` and `fundingAllocations` via companion repository options and `cashPoolEngine.ts`. | Sections 5.1, 6.1, 17 (Stage 3 & Stage 5) |
+| **3.1-3** | **Required `Expense.paymentMode: ExpensePaymentMode | null`** (NOT optional `?`); update existing test fixtures in Stage 3 (44 `splitMethod:` occurrences verified across `tests/`); Backup v2 normalizes to `null` only after native v2 validation & checksum check; Backup v3 rejects missing `paymentMode`. | Sections 5.1, 7.4, 10.2, 17 (Stage 3 & Stage 4), 18 (row 17) |
+| **3.1-4** | **Archived friend eligibility:** clarify `Friend.archivedAt` vs. `TripFriend.archivedAt` and enforce **both** must be `null` for new contributions, new `FRIEND_POOL` allocations, and new identified `PERSONAL` allocations — preserving all historical records with zero new friend-management feature. | Sections 6.3, 6.4, 14, 18 (row 11) |
 
 ---
 
@@ -182,10 +190,20 @@ export interface ExpenseFundingAllocation {
 }
 ```
 
-**`Expense` interface compatibility (Finding I):**
-- Add `readonly paymentMode?: ExpensePaymentMode | null;` to `Expense`.
-- Why optional in TS: allows existing unit/integration test fixtures that construct `Expense` objects before Stage 3/4 to compile without noisy unrelated churn **while** runtime persistence and Backup v3 enforce explicit `paymentMode: ExpensePaymentMode | null` (never `undefined`).
-- Runtime invariant for all Dexie v3 rows created/migrated by v3 code: `Object.prototype.hasOwnProperty.call(expense, 'paymentMode') === true` and value is `'CASH' | 'UPI' | 'CREDIT_CARD' | null`.
+**`Expense` interface strict type safety (Revision 3.1-3 & Finding I):**
+- Add **required** `readonly paymentMode: ExpensePaymentMode | null;` to `Expense` in `src/domain/entities/types.ts` (NOT optional `?`).
+- **Companion write shape (Revision 3.1-2 — keeps `moneyAndSplits.ts` 100% untouched):** Do **not** add `paymentMode` or `fundingAllocations` to `ExpenseInput` inside `src/domain/expenses/moneyAndSplits.ts`. Instead, define a companion `ExpenseFundingOptions` parameter in `src/data/repositories/interfaces.ts`:
+  ```ts
+  export interface ExpenseFundingOptions {
+    readonly paymentMode?: ExpensePaymentMode | null; // Repository defaults omitted input to explicit null
+    readonly fundingAllocations?: readonly ExpenseFundingAllocationInput[];
+  }
+  ```
+  - `ExpenseRepository.create(input: ExpenseInput, fundingOptions?: ExpenseFundingOptions)`
+  - `ExpenseRepository.update(expenseId: EntityId, input: ExpenseInput, fundingOptions?: ExpenseFundingOptions)`
+  - `ExpenseRepository.saveAtomic(record: ExpenseWithParticipants, fundingAllocations?: readonly ExpenseFundingAllocationInput[])` (where `record.expense.paymentMode` is strictly required `ExpensePaymentMode | null`).
+- **Existing test fixture updates:** Stage 3 updates existing test fixtures that construct `Expense` literals to include explicit `paymentMode: null` (`grep` verified 44 `splitMethod:` occurrences across `tests/`).
+- **Zero `undefined` persistence/export:** Every `Expense` persisted in Dexie v3 or exported in Backup v3 MUST carry own property `paymentMode` strictly equal to `'CASH' | 'UPI' | 'CREDIT_CARD' | null`.
 
 ### 5.2 Corrected Dexie v3 Index Strategy (Finding A — CRITICAL)
 
@@ -280,15 +298,15 @@ Cash Pool lives in a **separate pure domain module**: `src/domain/cashPool/cashP
 | Rule | `sourceType: 'PERSONAL'` | `sourceType: 'FRIEND_POOL'` |
 |---|---|---|
 | `contributorFriendId` | `null` (unspecified personal) **OR** valid trip friend ID (CL-1) | **Mandatory non-null** valid trip friend ID |
-| Friend archived check | On **create** (or newly added row on edit): if non-null, friend must be active in trip. Historical archived row preserved on edit/restore. | On **create** (or newly added row on edit): friend must be active in trip. Historical archived row preserved on edit/restore. |
-| Duplicate contributor in same expense | Allowed if distinct rows are intentional (e.g., two different payment modes for unspecified personal funds), or disallowed if same `(sourceType, contributorFriendId, paymentMode)` — UI discourages duplicates. | **Strictly rejected:** at most **one** `FRIEND_POOL` row per `(expenseId, contributorFriendId)`? **Wait — design clarity:** reject duplicate `(expenseId, contributorFriendId)` for `FRIEND_POOL` to keep pool accounting simple and unambiguous (note: if a single contributor paid from pool via two modes, they must still have total `<= availableMinor`; single row per friend avoids accidental double entry). |
+| Friend archived check | On **create** (or newly added row on edit): if non-null, requires **both** `friend.archivedAt === null` **and** `link.archivedAt === null` (see Section 14). Historical archived row preserved on edit/restore. | On **create** (or newly added row on edit): requires **both** `friend.archivedAt === null` **and** `link.archivedAt === null` (see Section 14). Historical archived row preserved on edit/restore. |
+| Duplicate contributor in same expense | Allowed if distinct rows are intentional (e.g., two different payment modes for unspecified personal funds). | **Strictly rejected:** at most **one** `FRIEND_POOL` row per `(expenseId, contributorFriendId)` to prevent accidental double-entry and keep contributor history unambiguous. |
 | Pool balance cap | **None** — never deducts from Cash Pool | `amountMinor <= availableMinor` (derived after excluding current expense's previous allocations on edit) |
 | Effect on `payerFriendId` / `participants` / `balanceEngine` | **None** | **None** |
 | `paymentMode` | `'CASH' | 'UPI' | 'CREDIT_CARD' | null` | `'CASH' | 'UPI' | 'CREDIT_CARD' | null` |
 | `amountMinor` | Safe integer `MIN_AMOUNT_MINOR..MAX_AMOUNT_MINOR` | Safe integer `MIN_AMOUNT_MINOR..MAX_AMOUNT_MINOR` |
 
 ### 6.4 Contribution Mutation Validation
-- **Create contribution:** Trip exists and is not archived; friend exists, is linked to trip, and is active (`archivedAt === null`); `amountMinor` valid positive integer; `currencyCode === trip.currencyCode`; valid `contributionDate` (`YYYY-MM-DD`); `paymentMethod` in `null | 'CASH' | 'UPI' | 'CREDIT_CARD'`; `notes` `null` or `<= 500` chars.
+- **Create contribution:** Trip exists and is not archived; friend exists, is linked to trip, and **both** `friend.archivedAt === null` **and** `link.archivedAt === null` (Section 14); `amountMinor` valid positive integer; `currencyCode === trip.currencyCode`; valid `contributionDate` (`YYYY-MM-DD`); `paymentMethod` in `null | 'CASH' | 'UPI' | 'CREDIT_CARD'`; `notes` `null` or `<= 500` chars.
 - **Update contribution:** Cannot move across trips or friends; if `amountMinor` is reduced, verify `newAvailableMinor >= 0` for that friend after recomputing inside the `'rw'` transaction (also reject if contribution is soft-deleted — restore first).
 - **Soft-delete contribution:** Inside `'rw'` transaction, verify removing this contribution leaves `availableMinor >= 0` for that friend; reject with clear message showing committed spend vs. remaining contribution if insufficient.
 - **Restore contribution:** Inside `'rw'` transaction, verify trip exists and friend exists; restoring only increases available balance (always safe for pool non-negativity).
@@ -332,13 +350,14 @@ These represent **two distinct real-world events** and MUST NEVER be conflated i
   - Exposes `paymentModeTotalMatchesSpend = sum(buckets.totalMinor) === balanceSummary.totalSpentMinor` (additive invariant; never alters `categoryTotalMatchesSpend` or any existing field).
 - Optional parameter `expenseFundingAllocations?: readonly ExpenseFundingAllocation[]` defaults to `[]` so **every existing caller and test of `computeTripReports` compiles and passes with zero changes**.
 
-### 7.4 Migration & Explicit `null` Handling (Finding I)
+### 7.4 Migration & Explicit `null` Handling (Revision 3.1-3 & Finding I)
 - **[VERIFIED]** `src/domain/backup/canonicalJson.ts:79–81` throws `CanonicalJsonError('Undefined values are not permitted in canonical JSON.')`.
 - Therefore:
+  - `Expense.paymentMode` is **required** (`ExpensePaymentMode | null`) in TypeScript — never optional (`?`), never `undefined`.
   - Dexie v3 migration explicitly writes `expense.paymentMode = null` (never omits or leaves `undefined`).
-  - `DexieExpenseRepository.create` / `update` / `saveAtomic` always persist `paymentMode: validation.value.paymentMode ?? null` (explicit `null` property).
-  - Backup v3 validator requires `paymentMode` as an **own property** (`hasOwnProperty`) on every `Expense`, rejecting missing `paymentMode` with `SCHEMA_VIOLATION` (`Missing required field "paymentMode"`).
-  - Backup v2 validator uses `EXPENSE_V2_KEYS` (exact 13 keys — **rejects** `paymentMode` inside a v2 file), then normalizes in memory to `paymentMode: null` after v2 validation and checksum verification pass.
+  - `DexieExpenseRepository.create` / `update` / `saveAtomic` always persist `paymentMode: resolvedPaymentMode ?? null` (explicit `null` own property); no `undefined` `paymentMode` may ever be persisted or exported.
+  - **Backup v3** validator requires `paymentMode` as an **own property** (`hasOwnProperty`) on every `Expense`, rejecting a missing `paymentMode` field with `SCHEMA_VIOLATION` (`Missing required field "paymentMode"`) and rejecting `undefined`.
+  - **Backup v2** validator uses `EXPENSE_V2_KEYS` (exact 13 keys — **rejects** `paymentMode` inside a v2 file), verifies native v2 checksum **first**, and **only after** both pass explicitly normalizes `paymentMode: null` on every expense in the runtime restore plan.
 
 ---
 
@@ -372,14 +391,86 @@ These represent **two distinct real-world events** and MUST NEVER be conflated i
 
 Preserve the existing **hash router** (`src/app/routes.ts`) and all existing **6 top-level tabs**. No routing library is added; the audit proves a small helper module (`src/app/navigation.ts`) resolves every Back-navigation defect cleanly.
 
-### 9.1 Five Distinct Navigation Channels
-| Channel | Required Behaviour | Exact Implementation Mechanism |
+### 9.1 Five Distinct Navigation Channels & Deterministic History Algorithm (Revision 3.1-1)
+
+#### History-Entry Identity Model (`src/app/navigation.ts`)
+Every app-managed browser history entry carries a deterministic state object (stamped at app bootstrap via `replaceState` if missing so root always starts at `ssbIndex: 0`):
+```ts
+export interface SsbHistoryState {
+  readonly ssbEntryId: string;       // Unique ID per pushed history entry (UUID or monotonic counter)
+  readonly ssbIndex: number;         // Monotonic integer position along the session stack (0, 1, 2, ...)
+  readonly ssbHash: string;          // Exact normalized hash stored at this slot
+  readonly ssbOverlay: string | null; // Non-null only for ephemeral modal/sheet marker entries
+}
+```
+- **Why Revision 3's `pushState` + `navigateReplace` was flawed:** Calling `pushState` after `popstate` **truncates** forward slots and inserts a cloned form entry on top of the original destination slot; then calling `navigateReplace(pendingTargetHash)` on **Discard** leaves `[..., origDest, dupDest]` — a duplicate entry right next to itself.
+- **Corrected Algorithm (`history.go(-delta)`, zero truncation, zero duplicates):**
+  - While a dirty form owns entry `formEntry = { ssbEntryId, ssbIndex, ssbHash }`, track two refs:
+    - `internalGuard: { mode: 'RESTORING_FORM' | 'ALLOW_DISCARD_TRAVERSAL'; expectEntryId: string } | null`
+    - `pendingTraversal: { delta: number; targetEntryId: string; targetHash: string } | null`
+  - **The Discard Confirmation dialog renders purely in React state** (it MUST **NOT** push an `ssbOverlay` history entry, so stack slots stay intact).
+  - On `popstate(event)`:
+    1. Read `next = event.state as Partial<SsbHistoryState> | null`.
+    2. If `internalGuard !== null && next?.ssbEntryId === internalGuard.expectEntryId`: consume `internalGuard = null`, sync React `hash` to `next.ssbHash`, and **return** (zero loop!).
+    3. If `next?.ssbOverlay` was popped off directly above `formEntry` (`previousEntry.ssbOverlay !== null && next?.ssbEntryId === formEntry.ssbEntryId`): dismiss **only** the topmost overlay and keep the dirty form open (same-hash transition handled by `ssbEntryId`, **not** string equality).
+    4. If `isDirty` and `next?.ssbEntryId !== formEntry.ssbEntryId`:
+       - **Tracked in-app entry (`typeof next?.ssbIndex === 'number'`):**
+         - Compute exact `delta = next.ssbIndex - formEntry.ssbIndex` (negative for Back, positive for Forward; handles `-2`/`-3` rapid multi-Back).
+         - If `pendingTraversal === null`, store `pendingTraversal = { delta, targetEntryId: next.ssbEntryId, targetHash: next.ssbHash }` *(keeps the first intended destination on accidental rapid repeat Back, preventing double-discard)*.
+         - Set `internalGuard = { mode: 'RESTORING_FORM', expectEntryId: formEntry.ssbEntryId }`.
+         - Call **`window.history.go(-delta)`** — returns the cursor to the **exact original `formEntry` slot** without pushing, cloning, or truncating any entry!
+         - Open the React `ConfirmDialog` (**Keep Editing** / **Discard**).
+       - **Untracked / external entry fallback (`typeof next?.ssbIndex !== 'number'`):**
+         - Cannot safely compute `delta` without risking jumping off-origin. Fall back once to `pushState(formEntry, '', formEntry.ssbHash)` with `untrackedOrigin: true`, save `pendingExternalHash`, and on **Discard** call `navigateReplace(pendingExternalHash)`. (Documented honestly: browsers cannot delete a cross-origin entry outside our SPA.)
+  - On **Keep Editing:** clear `pendingTraversal = null`, close `ConfirmDialog`. Stack and form values stay untouched at `formEntry`.
+  - On **Discard:** set `isDirty = false`, capture `target = pendingTraversal`, clear `pendingTraversal = null`, set `internalGuard = { mode: 'ALLOW_DISCARD_TRAVERSAL', expectEntryId: target.targetEntryId }`, and call **`window.history.go(target.delta)`** — lands on the **exact original destination slot** with **zero duplicates**!
+
+#### Five Distinct Navigation Channels
+| Channel | Required Behaviour | Exact Mechanism |
 |---|---|---|
-| **1. In-app navigation** (links, tabs, Cancel, UI Back, trip dropdown) | - Top-level tab switches & trip dropdown changes **replace** history (`replaceState`), preventing tab-ping-pong buildup.<br>- Drilling down (Trips → Trip Detail → Expenses → Expense Detail → Edit) **pushes** a new history entry with `{ ssbDepth: current + 1, ssbRouteKey }`.<br>- Same-hash clicks are deduplicated (no-op).<br>- UI Back uses deterministic fallback if entered via deep link (`ssbDepth === 0`).<br>- If a form is dirty, intercept *before* navigating and show `ConfirmDialog` (**Keep Editing** / **Discard**). | `navigatePush`, `navigateReplace`, `navigateBackOrFallback` in `src/app/navigation.ts` + centralized `requestNavigation(target)` callback passed through `AppShell`. |
-| **2. Browser Back / Forward (`popstate`)** | **Critical browser truth:** `popstate` **cannot be cancelled** after it fires — the browser has already changed `window.location` and history pointer. | When a form transitions from clean → dirty, push **zero** spam entries; instead, maintain a single ref tracking `{ lastSafeHash, lastSafeState }` and register a `popstate` listener:<br>1. If an overlay (`ssbOverlay`) was open on top of the form, dismiss **only** the overlay.<br>2. If the user actually popped away from a dirty form (`currentHash !== lastSafeHash` and `!allowNextPopRef.current`): immediately call `window.history.pushState(lastSafeState, '', lastSafeHash)` **with an `isRestoringRef` guard** (so re-entrant events never loop), keep React `hash` synced on `lastSafeHash`, and open the React `ConfirmDialog` (**Keep Editing** / **Discard**).<br>3. If user chooses **Keep Editing**: close dialog; form state and `lastSafeHash` remain intact with **zero loop**.<br>4. If user chooses **Discard**: clear dirty flag, set `allowNextPopRef.current = true`, and replay the deferred navigation via `navigateReplace(pendingTargetHash)` (or `history.back()` when returning to prior in-app route).<br>5. Track `restoreAttempt` so rapid double-Back never triggers recursive `pushState`/`popstate` storms. |
-| **3. Android / PWA Back (where supported)** | Follows the exact same `popstate` history stack for in-app screens, overlays, and dirty forms. At the root (`#/trips`, `ssbDepth === 0`, no overlay, no dirty form), Back **MUST exit the browser/PWA naturally**. | Never push sentinel trap entries at `#/trips` root. **[ASSUMPTION / PLATFORM LIMIT]** Standard Web/PWA APIs cannot override Android system exit gestures once the history stack is empty, nor guarantee interception of OS-level swipe-back animations before `popstate`. |
-| **4. Modal & bottom-sheet dismissal** (Calculator, `ConfirmDialog`, Share dialog) | Back closes **only** the topmost open overlay without closing the underlying form or page. Button close pops cleanly without leaving orphaned history entries. | `useOverlayBackState(isOpen, overlayKey, onClose)` pushes `{ ...state, ssbOverlay: overlayKey }` on open; `popstate` clears overlay if it matches and closes it; button close calls `history.back()` only if `history.state?.ssbOverlay === overlayKey` (guarded by `isClosingProgrammaticallyRef` so Back + button close never double-pop). |
-| **5. Page unload / refresh / tab close** | Warn user when leaving the tab with unsaved changes. | Attach native `window.addEventListener('beforeunload', ...)` only while `isDirty === true` (`event.preventDefault(); event.returnValue = '';`). **Explicit honesty note:** React confirmation dialogs **cannot** replace the browser's native `beforeunload` prompt on refresh, tab close, or external navigation — browsers intentionally restrict custom dialogs here. |
+| **1. In-app navigation** (tabs, links, Cancel, UI Back, trip dropdown) | Tabs & trip dropdowns **replace** (`replaceState`, keeping `ssbIndex` & minting updated `ssbHash`). Drill-down **pushes** (`ssbIndex + 1`, new `ssbEntryId`). Same-hash no-op. Dirty form intercepts *before* calling history API and opens `ConfirmDialog`. | `navigatePush`, `navigateReplace`, `navigateBackOrFallback` + `requestNavigation` |
+| **2. Browser Back / Forward (`popstate`)** | `popstate` cannot be cancelled after firing. Uses `history.go(-delta)` restoration above for zero duplicates and zero loops. | `useUnsavedChangesGuard` with `ssbEntryId` / `ssbIndex` |
+| **3. Android / PWA Back (where supported)** | Shares the exact `popstate` stack for nested screens, overlays, and dirty forms. At root (`#/trips`, `ssbIndex === 0`, no overlay, clean), Back exits naturally. | Never push trap entries at root. **[ASSUMPTION / PLATFORM LIMIT]** OS exit gestures with empty history cannot be intercepted. |
+| **4. Modal & bottom-sheet dismissal** (Calculator, Share dialog) | Pushes `{ ssbEntryId, ssbIndex: cur + 1, ssbHash, ssbOverlay: key }`. Back pops **only** the topmost overlay (even when `ssbHash` matches the underlying form!). Button close pops via `history.back()` only if `history.state?.ssbOverlay === key`. | `useOverlayBackState` (guarded against double-pop) |
+| **5. Page unload / refresh / tab close** | Warns user via native browser prompt when `isDirty === true`. | `beforeunload` listener attached only while dirty. React dialogs **cannot** replace native `beforeunload`. |
+
+#### Explicit History-Stack Examples *(cursor marked with `▲`)*
+1. **Clean form navigation** (drill-down → save/cancel):
+   - Start: `[e0:#/trips(0), e1:#/expenses/trip/t1(1)]▲`
+   - Tap Add Expense (`push`): `[e0:#/trips(0), e1:#/expenses/trip/t1(1), e2:#/expenses/trip/t1/new(2)]▲`
+   - Tap Back / Cancel (clean, `history.back()`): `[e0:#/trips(0), e1:#/expenses/trip/t1(1)]▲, e2`
+   - Result: Single `e1`, exact stack depth, zero duplicates.
+2. **Dirty form + browser Back + Keep Editing:**
+   - Start: `[e0:#/trips(0), e1:#/expenses/trip/t1(1), e2:#/expenses/trip/t1/new(2, DIRTY)]▲`
+   - User presses Browser Back → fires `popstate(e1, idx=1)`, `delta = -1`.
+   - Guard calls `history.go(+1)` → restores: `[e0(0), e1(1), e2(2, DIRTY)]▲` (opens `ConfirmDialog`).
+   - User taps **Keep Editing** → closes dialog; stack remains `[e0(0), e1(1), e2(2, DIRTY)]▲`. Form state 100% preserved, zero loop.
+3. **Dirty form + browser Back + Discard:**
+   - From dialog state above (`pendingTraversal = { delta: -1, targetEntryId: 'e1' }`):
+   - User taps **Discard** → sets `isDirty = false`, `internalGuard = ALLOW_DISCARD_TRAVERSAL(e1)`, calls `history.go(-1)`.
+   - Result: `[e0:#/trips(0), e1:#/expenses/trip/t1(1)]▲, e2:#/expenses/trip/t1/new(2)` — **cursor is on ORIGINAL `e1`; ZERO duplicate `#/expenses/trip/t1` entry exists.**
+4. **Dirty form + repeated Back presses:**
+   - Start: `[e0:#/trips(0), e1:#/expenses/trip/t1(1), e2:#/expenses/trip/t1/new(2, DIRTY)]▲`
+   - User mashes Back twice rapidly → arrives at `e0(0)`, `delta = -2`.
+   - Guard calls `history.go(+2)` → restores `[e0(0), e1(1), e2(2, DIRTY)]▲`, saves `pendingTraversal = { delta: -2, targetEntryId: 'e0' }` (or keeps existing `pendingTraversal` if dialog was already open).
+   - **Keep Editing** stays at `e2(2)`; **Discard** runs `history.go(-2)` → lands cleanly on `e0(0)` with **zero duplicates and zero loop**.
+5. **Dirty form + Forward navigation:**
+   - Start (user previously came back from `e2` cleanly, or edited an older form slot `e1`): `[e0:#/trips(0), e1:#/expenses/trip/t1/new(1, DIRTY)]▲, e2:#/expenses/t9(2)`
+   - User presses Browser Forward → `popstate(e2, idx=2)`, `delta = +1`.
+   - Guard calls `history.go(-1)` → restores `[e0(0), e1(1, DIRTY)]▲, e2(2)` (`e2` preserved intact!).
+   - **Keep Editing** stays at `e1(1)`; **Discard** runs `history.go(+1)` → lands on original `e2(2)`, **zero duplicates**.
+6. **Overlay open above a dirty form (same-hash, different state):**
+   - Start: `[e0:#/trips(0), e1:#/expenses/trip/t1/new(1, DIRTY, overlay=null)]▲`
+   - User opens Calculator → `push`: `[e0(0), e1(1, DIRTY, overlay=null), e2:#/expenses/trip/t1/new(2, overlay='calculator')]▲`
+   - User presses Browser Back → `popstate(e1, idx=1, overlay=null)` (same hash as `e2`, different `ssbEntryId` & `ssbOverlay`!).
+   - Handler closes **only** Calculator; dirty-form guard is **NOT** triggered; form state stays intact at `e1(1)`. Pressing Back *again* now invokes Example 2.
+
+#### Testable Acceptance Criteria (Navigation — Stage 1)
+- Stack length and `ssbEntryId` sequence after **Dirty + Back + Discard** match the original stack **identically** (zero duplicate hash entries).
+- Simulated Back × 2 and Back + immediate Back never fire > 1 restoration call per `popstate` (zero recursive loop; `ConfirmDialog` renders once).
+- **Dirty + Forward + Keep Editing** leaves forward entry intact; **Dirty + Forward + Discard** navigates to that exact forward entry.
+- **Same-hash overlay open → Back** closes only the overlay without opening the Discard dialog.
+- **Root `#/trips` (`ssbIndex === 0`, clean)** performs zero `pushState`/`go` calls on Back (natural exit).
 
 ### 9.2 Route Map & Deterministic Back Table
 - **6 preserved top-level tabs (`replace`):** `#/trips`, `#/expenses`, `#/balances`, `#/settlements`, `#/reports`, `#/backup`.
@@ -529,23 +620,23 @@ When `replayRecoverySnapshot` executes against a valid active barrier holding a 
 
 ---
 
-## 14. Archived Friend Handling (Finding G)
+## 14. Archived Friend Handling (Revision 3.1-4 & Finding G)
 
-### Verified Current Behavior
-- **[VERIFIED]** `DexieFriendRepository.archive(id)` (`dexieRepositories.ts:305–325`) sets `Friend.archivedAt` and leaves all `tripFriends`, `expenses`, and `settlements` intact.
-- **[VERIFIED]** `DexieFriendRepository` has **no** `removeFromTrip` method. `TripFriend.archivedAt` exists in the entity type (`types.ts:101`) but is **not** currently checked by repository write guards (only `Friend.archivedAt` is checked).
-- **[VERIFIED]** `DexieExpenseRepository.update` (lines 658–669) and `saveAtomic` (lines 812–825) allow **already-attached historical archived friends** on edits while rejecting archived friends for **new** expenses (`create`, `saveAtomic` when `!existing`).
+### Verified Current Distinction: `Friend.archivedAt` vs. `TripFriend.archivedAt`
+- **[VERIFIED]** `Friend.archivedAt` (`src/domain/entities/types.ts:88`): **Global friend archive flag.** Set by `DexieFriendRepository.archive(id)` (`dexieRepositories.ts:305–325`) and cleared by `restore(id)`. Currently enforced by `addToTrip`, `expense.create`, `expense.saveAtomic` (when `!existing`), and `settlement.create` / `save`.
+- **[VERIFIED]** `TripFriend.archivedAt` (`src/domain/entities/types.ts:101`): **Per-trip membership archive flag.** Exists in the Dexie `tripFriends` store, Backup v2 schema, and cloud link projection (`cloudMappers.ts:36`), **but is currently never set by any repository method** — `DexieFriendRepository` has **no** `removeFromTrip` or `archiveTripLink` feature.
+- **[PROPOSED] Scope rule:** Revision 3.1 does **NOT** introduce any new friend-management or remove-from-trip UI/method. However, **all new Cash Pool and funding eligibility checks require BOTH `friend.archivedAt === null` AND `link.archivedAt === null`** (defense-in-depth so future per-trip archiving automatically works safely without modifying Cash Pool rules).
 
-### Proposed Cash Pool Rules for Archived Friends
-| Scenario | Rule |
-|---|---|
-| Friend archived **after** contributing or funding expenses | All historical `cashPoolContributions` and `expenseFundingAllocations` stay **100% intact, valid, and auditable**. Never deleted, reassigned, or rewritten. Cash Pool dashboard displays them with an **Archived** badge (matching `BalanceEngine` `isArchived`). |
-| **New** contribution for an archived friend | **BLOCKED** — reject with clear message (*"Archived friends cannot make new cash-pool contributions. Restore the friend first."*). |
-| **New** `FRIEND_POOL` allocation for an archived friend (on Create Expense, or adding a previously unattached friend during Edit) | **BLOCKED** — reject with clear message. |
-| **New** `PERSONAL` allocation naming an archived friend | **BLOCKED** on Create (same rule as new payer/participant). |
-| **Editing / restoring** an existing expense that already had an archived friend's allocation | **ALLOWED** to preserve/keep that historical friend (provided `availableMinor >= 0` still holds after validation). |
-| **Soft-deleting / updating** historical contribution of an archived friend | Soft-delete still allowed **only if** remaining `availableMinor >= 0` (to protect integrity). Amount/date corrections allowed if `availableMinor >= 0`; notes edit allowed. |
-| Future `removeFromTrip` / `TripFriend.archivedAt` support | Out of scope for this revision; if added later, must apply the same historical-preservation rule checked against `cashPoolContributions` and `expenseFundingAllocations`. |
+### Exact Eligibility Matrix for New vs. Historical Cash Pool & Funding Records
+| Operation / Record | `friend.archivedAt === null` **AND** `link.archivedAt === null` | Either `friend.archivedAt !== null` **OR** `link.archivedAt !== null` |
+|---|---|---|
+| **New** `CashPoolContribution` | **ALLOWED** (assuming active trip & valid inputs) | **BLOCKED** — clear error stating whether friend is archived globally or inactive in trip |
+| **New** `FRIEND_POOL` allocation (Create Expense, or newly added contributor on Edit) | **ALLOWED** (if `availableMinor` sufficient) | **BLOCKED** |
+| **New** identified `PERSONAL` allocation (`contributorFriendId !== null`, on Create or newly added on Edit) | **ALLOWED** | **BLOCKED** (same consistency rule as payer/participant/contributor) |
+| **New** unspecified `PERSONAL` allocation (`contributorFriendId === null`) | **ALLOWED** | **ALLOWED** (no friend referenced) |
+| **Historical** contributions & allocations already persisted | Intact, valid, auditable | **Intact, valid, auditable** — never deleted, reassigned, or rewritten; displayed with **Archived** badge |
+| **Editing / restoring** an existing expense keeping an already-attached archived friend's allocation | **ALLOWED** (if `availableMinor >= 0`) | **ALLOWED** to preserve historical record (if `availableMinor >= 0` still holds) |
+| **Updating / soft-deleting** a historical contribution of an archived friend | **ALLOWED** only if remaining `availableMinor >= 0` | **ALLOWED** only if remaining `availableMinor >= 0` (notes edit always allowed) |
 
 ---
 
@@ -624,13 +715,13 @@ When `replayRecoverySnapshot` executes against a valid active barrier holding a 
 - **Rollback/recovery:** Clean Git revert (zero DB changes).
 
 ### Stage 3 — Dexie v3 & Cash Pool Domain Engine
-- **Scope:** Add `ExpensePaymentMode`, `FundingSourceType`, `CashPoolContribution`, `ExpenseFundingAllocation`, optional `Expense.paymentMode?: ExpensePaymentMode | null`; create `src/domain/cashPool/cashPoolEngine.ts`; Dexie `v2 → v3` migration (`V3_STORES` with **no** nullable compound indexes, explicit `paymentMode: null`); `DexieCashPoolRepository` (4 coordinated ops); integrate atomic allocation validation/write/restore-revalidation/`saveAtomic` guard (CL-3) + expanded `'rw'` scopes in `DexieExpenseRepository`; extend `hasLedgerHistory` + `trip.update` currency lock (CL-4); update `DatabaseTableCounts` & health snapshot to 9 stores; update `coordinationCoverageAudit.test.ts` (22 ops, 9 stores, v3, store-scope assertions) and `database.test.ts` (preserving failing-migration coverage using a version 4 mock test DB instead of `failingV3`).
-- **Files expected to change:** `src/domain/entities/types.ts`, `src/domain/cashPool/cashPoolEngine.ts` (new), `src/domain/expenses/moneyAndSplits.ts` (optional `paymentMode` pass-through only — **no** split math changes!), `src/data/database/schema.ts`, `src/data/repositories/interfaces.ts`, `src/data/repositories/dexieRepositories.ts`, `src/app/App.tsx` (wire repo), `tests/unit/coordinationCoverageAudit.test.ts`, `tests/integration/database.test.ts`.
-- **Protected:** `balanceEngine.ts`, `settlementEngine.ts`, equal/custom split math, Recovery DB v1 schema, Backup files (until Stage 4), Firebase/cloud files.
+- **Scope:** Add `ExpensePaymentMode`, `FundingSourceType`, `CashPoolContribution`, `ExpenseFundingAllocation`, and **required** `Expense.paymentMode: ExpensePaymentMode | null` (NOT optional); update existing test fixtures constructing `Expense` literals to supply `paymentMode: null` (44 `splitMethod:` occurrences verified across `tests/`); create `src/domain/cashPool/cashPoolEngine.ts` (including payment-mode consistency validation and dual `Friend.archivedAt`/`TripFriend.archivedAt` eligibility checks); Dexie `v2 → v3` migration (`V3_STORES` with **no** nullable compound indexes, explicit `paymentMode: null`); `DexieCashPoolRepository` (4 coordinated ops); integrate companion `ExpenseFundingOptions`, atomic allocation validation/write/restore-revalidation/`saveAtomic` guard (CL-3), and expanded `'rw'` scopes in `DexieExpenseRepository`; extend `hasLedgerHistory` + `trip.update` currency lock (CL-4); update `DatabaseTableCounts` & health snapshot to 9 stores; update `coordinationCoverageAudit.test.ts` (22 ops, 9 stores, v3, store-scope assertions) and `database.test.ts` (preserving failing-migration coverage using a version 4 mock test DB instead of `failingV3`).
+- **Files expected to change:** `src/domain/entities/types.ts`, `src/domain/cashPool/cashPoolEngine.ts` (new), `src/data/database/schema.ts`, `src/data/repositories/interfaces.ts`, `src/data/repositories/dexieRepositories.ts`, `src/app/App.tsx` (wire repo), `tests/unit/coordinationCoverageAudit.test.ts`, `tests/integration/database.test.ts`, and existing test files with `Expense` object fixtures.
+- **Protected (100% UNTOUCHED):** `src/domain/expenses/moneyAndSplits.ts`, `balanceEngine.ts`, `settlementEngine.ts`, equal/custom split math, Recovery DB v1 schema, Backup files (until Stage 4), Firebase/cloud files.
 - **Data integrity risks:** High (IndexedDB schema bump to v3, concurrent overspend, `null` index traps, `canonicalJson` `undefined`).
 - **Targeted tests:** New `tests/unit/cashPoolEngine.test.ts`, `tests/integration/cashPoolRepository.test.ts`, updated `database.test.ts` & `coordinationCoverageAudit.test.ts`.
 - **Full regression checks:** `bun run test`, `bun run test:integrity`, `bun run lint`, `bun run typecheck:tests`, `bun run build`.
-- **Acceptance criteria:** Lossless v2→v3 migration; zero IndexedDB `null` key errors; all 10 invariants enforced; 22/22 coordinated ops + store-scope audit green; concurrent overspend blocked; currency lock active even for soft-deleted contributions; zero changes to balance/settlement math.
+- **Acceptance criteria:** Lossless v2→v3 migration; zero IndexedDB `null` key errors; `moneyAndSplits.ts` zero diff; required `Expense.paymentMode` compiles cleanly across app & tests; all 10 invariants enforced; 22/22 coordinated ops + store-scope audit green; concurrent overspend blocked; currency lock active even for soft-deleted contributions; zero changes to balance/settlement math.
 - **Rollback/recovery:** Development DB wipe to retest v2; Backup v3 NOT yet shipped — **do not release to production before Stage 4 passes**.
 
 ### Stage 4 — Backup v3 & Recovery DB v1 Compatibility (**HARD GATE BEFORE STAGE 5**)
@@ -651,7 +742,7 @@ When `replayRecoverySnapshot` executes against a valid active barrier holding a 
 ### Stage 5 — Cash Pool UI, Multi-Contributor Funding & Payment Modes (**BLOCKED until Stage 4 passes**)
 - **Scope:** `CashPoolView.tsx`, `CashPoolPanel.tsx`, `CashPoolContributorDetail.tsx`; **Cash Pool** entry button in `TripDetailView.tsx` (preserving 6-tab `APP_ROUTES`); explicit `else if (route === 'cash_pool')` in `AppShell.tsx` `retryLazyRoute`; mandatory local-only visibility disclosure; `ExpenseForm.tsx` hybrid Payment Mode + multi-contributor/mixed funding rows (CL-1 & CL-2, auto-clearing `Expense.paymentMode` to `null` when allocations exist); `ExpenseDetailView.tsx` & `ExpensesPanel.tsx` badges/breakdown; additive read-only **By Payment Mode** card in `ReportsPanel.tsx` / `tripReports.ts` (CL-6); Trip Edit UI currency-lock message reflecting contributions (CL-4).
 - **Files expected to change:** `src/features/cashPool/*` (new), `src/app/routes.ts`, `src/app/AppShell.tsx`, `src/features/trips/TripDetailView.tsx`, `src/features/expenses/ExpenseForm.tsx`, `ExpenseDetailView.tsx`, `ExpensesPanel.tsx`, `src/domain/reports/tripReports.ts`, `src/features/reports/ReportsPanel.tsx`.
-- **Protected:** `balanceEngine.ts`, `settlementEngine.ts`, `moneyAndSplits.ts` split math, Backup/Recovery logic, Firebase/cloud files, 6-tab `APP_ROUTES`.
+- **Protected (100% UNTOUCHED):** `src/domain/expenses/moneyAndSplits.ts`, `balanceEngine.ts`, `settlementEngine.ts`, Backup/Recovery logic, Firebase/cloud files, 6-tab `APP_ROUTES`.
 - **Data integrity risks:** Medium (UI state sync for mixed funding, dirty-form guard with new funding rows, accidental display conflation of contribution `paymentMethod` vs expense `paymentMode`).
 - **Targeted tests:** New Cash Pool UI & funding/payment-mode component tests, Reports additive invariance test, dirty-form Back with funding rows.
 - **Full regression checks:** `bun run test`, `bun run test:integrity`, `bun run lint`, `bun run typecheck:tests`, `bun run build`.
@@ -689,11 +780,11 @@ bun run build             # vite build
 | 8 | Expense edit & allocation replacement | 3, 5 | `cashPoolRepository.test.ts` | Old allocations excluded before validating new ones; atomic replacement; `saveAtomic` optional allocations & mismatch rejection (CL-3). |
 | 9 | Soft-delete & restore | 3 | `cashPoolRepository.test.ts` | Soft-delete releases funds without double-reversal; restore re-validates and fails cleanly if funds were spent meanwhile. |
 | 10 | Contribution reduction / deletion | 3 | `cashPoolRepository.test.ts` | Rejects reducing or soft-deleting a contribution below committed active spend. |
-| 11 | Archived friend history | 3, 4, 5 | `cashPoolRepository.test.ts`, UI test | Historical records intact & auditable; new contributions/allocations blocked; existing expense edit preserves historical archived friend. |
+| 11 | Archived friend history (`Friend` & `TripFriend`) | 3, 4, 5 | `cashPoolRepository.test.ts`, UI test | Historical records intact & auditable; new contributions, `FRIEND_POOL`, and identified `PERSONAL` allocations blocked if **either** `friend.archivedAt !== null` or `link.archivedAt !== null`; unspecified `PERSONAL` (`null`) allowed; existing edit preserves historical archived friend. |
 | 12 | Trip currency lock (CL-4) | 3, 5 | `cashPoolRepository.test.ts`, `database.test.ts` | Active **or** soft-deleted contribution locks `currencyCode` and `currencyExponent`; `hasLedgerHistory` returns `true`. |
 | 13 | Payment-mode consistency (CL-2, CL-6, D, E, I) | 3, 4, 5 | `cashPoolEngine.test.ts`, `backupV2Validator.test.ts`, `m5SettlementsAndReports.test.ts` | 0 allocations uses `Expense.paymentMode`; ≥1 allocation requires `Expense.paymentMode === null` (rejects conflict); contribution `paymentMethod` excluded from expense report; additive report matches `totalSpentMinor`. |
 | 14 | Calculator arithmetic & rounding | 2 | `calculatorEngine.test.ts` | `+ − × ÷`, precedence, `1250+850+300=240000`, `0.1+0.2=30`, `100÷3` half-up with `wasRounded: true`, div-by-zero/malformed/negative/zero/overflow rejected, keyboard & Back preserve form. |
-| 15 | Navigation history & unsaved forms | 1, 5 | `navigationAndBack.test.tsx` | All 8 Back destinations, `replace` tabs/trip switches, dirty form Keep Editing / Discard with zero `popstate` loops, overlay Back closes only overlay, native `beforeunload` attached only when dirty, natural exit at root. |
+| 15 | Navigation history & unsaved forms (Revision 3.1-1) | 1, 5 | `navigationAndBack.test.tsx` | All 6 explicit history-stack scenarios verified: clean navigation, dirty Back + Keep Editing, dirty Back + Discard (**identical stack & zero duplicate entries**), repeated Back presses (no loop), dirty Forward + Keep/Discard, and same-hash overlay Back (closes only overlay); native `beforeunload` attached only when dirty; natural exit at root. |
 | 16 | Backup v2 import | 4 | `backupV2Validator.test.ts`, `backupExportImport.test.ts` | Genuine 7-store, 13-key v2 file imports cleanly; `paymentMode` rejected inside v2 file then normalized to `null`; pool stores empty. |
 | 17 | Backup v3 round-trip | 4 | `backupExportImport.test.ts` | Full 9-store export/import preserves contributions, mixed allocations, `null`/`friendId` PERSONAL, payment modes, explicit `null`s, SHA-256; rejects missing `paymentMode` in v3, broken FKs, mismatched sums, `FRIEND_POOL` null contributor, negative pool balances. |
 | 18 | Legacy 7-store Recovery replay | 4 | `recoveryMetadataValidation.test.ts`, `recoveryDatabase.test.ts`, `safeRestoreAndRecovery.test.ts` | Genuine 7-store `sourceDexieSchemaVersion: 2` snapshot passes native SHA-256 BEFORE normalization, restores 7 stores, leaves 2 new stores empty, never mutates stored snapshot before finalization. |
@@ -727,11 +818,11 @@ Recommended next action upon owner review: grant separate authorization to execu
 
 ---
 
-**Explicit Zero-Modification Confirmation:** During this Revision 3 review, zero application source files, Dexie schemas, migrations, dependencies, `package.json`, `bun.lock`, Firebase/Firestore/Auth files, cloud mappers, security rules, environment variables, Vercel settings, Git commits, or deployments were modified. Only the Markdown review report was generated at `docs/reports/upgrades/SPLITCIRCLE_REVISION_3_FINAL_TECHNICAL_DESIGN_REVIEW.md` and synchronized to the review artifact.
+**Explicit Zero-Modification Confirmation:** During this Revision 3.1 Final Clarification Addendum, zero application source files, Dexie schemas, migrations, dependencies, `package.json`, `bun.lock`, Firebase/Firestore/Auth files, cloud mappers, security rules, environment variables, Vercel settings, Git commits, or deployments were modified. Only the existing Revision 3 design report (`docs/reports/upgrades/SPLITCIRCLE_REVISION_3_FINAL_TECHNICAL_DESIGN_REVIEW.md`) and its synchronized review artifact were updated.
 
 ---
 
-**Revision 3 Status: AWAITING OWNER REVIEW**
+**Revision 3.1 Status: AWAITING OWNER REVIEW**
 **Implementation Authorization: NOT GRANTED**
 **Git Push Authorization: NOT GRANTED**
 **Deployment Authorization: NOT GRANTED**
