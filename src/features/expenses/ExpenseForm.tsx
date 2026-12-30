@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { CalendarDays, CheckCircle2, Info, Users } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Calculator, CalendarDays, CheckCircle2, Info, Users } from 'lucide-react';
+import { useOverlayBackState } from '../../app/navigation';
 import type {
   Category,
   EntityId,
@@ -20,6 +21,7 @@ import {
 } from '../../domain/expenses/moneyAndSplits';
 import { getTodayLocalDate } from '../../domain/validation/guards';
 import { RepositoryValidationError } from '../../data/repositories/interfaces';
+import { AmountCalculatorModal } from './AmountCalculatorModal';
 
 export interface ExpenseFormProps {
   readonly mode: 'create' | 'edit';
@@ -107,6 +109,17 @@ export function ExpenseForm({
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string>>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const calculatorOverlay = useOverlayBackState('expense-amount-calculator');
+  const calcWasOpenRef = useRef(false);
+
+  // Return focus to the Amount input when the calculator closes via any path (Use Result, Cancel, Escape, or Back).
+  useEffect(() => {
+    if (calcWasOpenRef.current && !calculatorOverlay.isOpen) {
+      amountInputRef.current?.focus();
+    }
+    calcWasOpenRef.current = calculatorOverlay.isOpen;
+  }, [calculatorOverlay.isOpen]);
 
   const serializeCustomShares = (inputs: Readonly<Record<EntityId, string>>): string =>
     Object.keys(inputs)
@@ -374,15 +387,26 @@ export function ExpenseForm({
           <label htmlFor="expense-amount" className="block text-sm font-medium text-slate-700">
             Amount ({trip.currencyCode})
           </label>
-          <input
-            id="expense-amount"
-            type="text"
-            inputMode="decimal"
-            value={amountRaw}
-            onChange={(event) => setAmountRaw(event.target.value)}
-            placeholder={trip.currencyExponent === 0 ? '1000' : `100.${'0'.repeat(trip.currencyExponent)}`}
-            className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm tabular-nums text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100"
-          />
+          <div className="mt-1.5 flex items-center gap-2">
+            <input
+              ref={amountInputRef}
+              id="expense-amount"
+              type="text"
+              inputMode="decimal"
+              value={amountRaw}
+              onChange={(event) => setAmountRaw(event.target.value)}
+              placeholder={trip.currencyExponent === 0 ? '1000' : `100.${'0'.repeat(trip.currencyExponent)}`}
+              className="min-h-[48px] min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 font-mono text-sm tabular-nums text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100"
+            />
+            <button
+              type="button"
+              aria-label="Open calculator"
+              onClick={calculatorOverlay.open}
+              className="inline-flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 transition hover:bg-slate-50 hover:text-brand-800 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100"
+            >
+              <Calculator className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </div>
           {parsedAmount.ok ? (
             <p className="mt-1 text-xs text-slate-500">
               Exact total:{' '}
@@ -714,6 +738,17 @@ export function ExpenseForm({
           {submitting ? 'Saving…' : mode === 'create' ? 'Save Expense' : 'Save Changes'}
         </button>
       </div>
+
+      <AmountCalculatorModal
+        open={calculatorOverlay.isOpen}
+        initialAmountRaw={amountRaw}
+        currencyCode={trip.currencyCode}
+        currencyExponent={trip.currencyExponent}
+        onApply={(formattedAmount) => {
+          setAmountRaw(formattedAmount);
+        }}
+        onClose={calculatorOverlay.close}
+      />
     </form>
   );
 }
