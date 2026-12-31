@@ -4,27 +4,34 @@ import {
   ArrowLeftRight,
   BarChart3,
   CheckCircle2,
+  CreditCard,
   PieChart,
+  PiggyBank,
   Scale,
   Users,
   WalletCards,
 } from 'lucide-react';
 import type { Trip } from '../../domain/entities/types';
 import { formatSignedMinorAmount } from '../../domain/balances/balanceEngine';
+import type { TripCashPoolSummary } from '../../domain/cashPool/cashPoolEngine';
 import { formatMinorAmount } from '../../domain/expenses/moneyAndSplits';
 import {
   formatBasisPointsPercent,
   type TripReportSummary,
 } from '../../domain/reports/tripReports';
+import type { PaymentModeBreakdownRow } from '../cashPool/cashPoolLabels';
 
 export interface ReportsPanelProps {
   readonly trips: readonly Trip[];
   readonly selectedTrip: Trip | undefined;
   readonly report: TripReportSummary | undefined;
+  readonly cashPoolSummary?: TripCashPoolSummary;
+  readonly paymentModeBreakdown?: readonly PaymentModeBreakdownRow[];
   readonly onSelectTrip: (tripId: string) => void;
   readonly onGoToTrips: () => void;
   readonly onGoToTripBalances: (tripId: string) => void;
   readonly onGoToTripSettlements: (tripId: string) => void;
+  readonly onGoToTripCashPool?: (tripId: string) => void;
 }
 
 function ratioToViewBoxWidth(value: number, maxValue: number): number {
@@ -62,10 +69,13 @@ export function ReportsPanel({
   trips,
   selectedTrip,
   report,
+  cashPoolSummary,
+  paymentModeBreakdown,
   onSelectTrip,
   onGoToTrips,
   onGoToTripBalances,
   onGoToTripSettlements,
+  onGoToTripCashPool,
 }: ReportsPanelProps): ReactNode {
   const maxFriendAmount = useMemo(() => {
     if (!report) return 0;
@@ -370,11 +380,11 @@ export function ReportsPanel({
             )}
           </section>
 
-          {/* Contribution & Settlement Reconciliation Table */}
+          {/* Payer, Share & Settlement Reconciliation Table (S5-2) */}
           {report.friends.length > 0 && (
             <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
               <h2 className="text-base font-semibold text-slate-900">
-                Contribution &amp; Settlement Summary
+                Payer, Share &amp; Settlement Summary
               </h2>
               <div className="overflow-x-auto rounded-xl border border-slate-200">
                 <table className="w-full min-w-[600px] divide-y divide-slate-200 text-left text-xs">
@@ -539,6 +549,119 @@ export function ReportsPanel({
                 )}
               </div>
             </section>
+          )}
+
+          {/* Read-only Cash Pool & Payment Mode Summaries (S5-2 — non-double-counting) */}
+          {(cashPoolSummary || paymentModeBreakdown) && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {cashPoolSummary && (
+                <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                      <PiggyBank className="h-5 w-5 text-brand-700" aria-hidden="true" />
+                      Cash Pool Summary
+                    </h2>
+                    {onGoToTripCashPool && (
+                      <button
+                        type="button"
+                        onClick={() => onGoToTripCashPool(selectedTrip.id)}
+                        className="text-xs font-medium text-brand-800 underline underline-offset-2 hover:opacity-80"
+                      >
+                        Open Cash Pool
+                      </button>
+                    )}
+                  </div>
+                  <dl className="grid grid-cols-3 gap-2.5">
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <dt className="text-[11px] text-slate-500">Contributed</dt>
+                      <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                        {formatMinorAmount(
+                          cashPoolSummary.totalContributedMinor,
+                          selectedTrip.currencyCode,
+                          selectedTrip.currencyExponent,
+                        )}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <dt className="text-[11px] text-slate-500">Allocated</dt>
+                      <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                        {formatMinorAmount(
+                          cashPoolSummary.totalAllocatedMinor,
+                          selectedTrip.currencyCode,
+                          selectedTrip.currencyExponent,
+                        )}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <dt className="text-[11px] text-slate-500">Available</dt>
+                      <dd
+                        className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                          cashPoolSummary.totalAvailableMinor < 0
+                            ? 'text-rose-700'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {formatMinorAmount(
+                          cashPoolSummary.totalAvailableMinor,
+                          selectedTrip.currencyCode,
+                          selectedTrip.currencyExponent,
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                  <p className="text-xs text-slate-500">
+                    Read-only view of pooled funds. Separate from Paid by, participant shares, and
+                    net balances.
+                  </p>
+                </section>
+              )}
+
+              {paymentModeBreakdown && (
+                <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                      <CreditCard className="h-5 w-5 text-brand-700" aria-hidden="true" />
+                      Payment Mode Breakdown
+                    </h2>
+                    <span className="font-mono text-xs tabular-nums text-slate-500">
+                      Total:{' '}
+                      {formatMinorAmount(
+                        paymentModeBreakdown.reduce((acc, row) => acc + row.totalMinor, 0),
+                        selectedTrip.currencyCode,
+                        selectedTrip.currencyExponent,
+                      )}
+                    </span>
+                  </div>
+                  <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                    {paymentModeBreakdown.map((row) => (
+                      <li
+                        key={row.key}
+                        className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-slate-900">{row.label}</span>
+                          <span className="ml-2 text-xs text-slate-500">
+                            {row.expenseCount} {row.expenseCount === 1 ? 'expense' : 'expenses'}
+                          </span>
+                        </div>
+                        <span className="font-mono text-sm font-medium tabular-nums text-slate-900">
+                          {formatMinorAmount(
+                            row.totalMinor,
+                            selectedTrip.currencyCode,
+                            selectedTrip.currencyExponent,
+                          )}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-xs text-slate-500">
+                    Each active expense is counted once. Multi-mode and Cash Pool funded expenses
+                    appear under <strong>Allocated / Multi-mode</strong> so totals never
+                    double-count.
+                  </p>
+                </section>
+              )}
+            </div>
           )}
         </>
       )}

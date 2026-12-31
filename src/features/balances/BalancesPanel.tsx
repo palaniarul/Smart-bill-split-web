@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  PiggyBank,
   Receipt,
   Scale,
   Search,
@@ -29,6 +30,7 @@ export interface BalancesPanelProps {
   readonly onGoToTrips: () => void;
   readonly onGoToTripExpenses: (tripId: string) => void;
   readonly onGoToTripSettlements?: (tripId: string) => void;
+  readonly onGoToTripCashPool?: (tripId: string) => void;
 }
 
 type StatusFilter = 'ALL' | FriendBalanceStatus;
@@ -63,6 +65,7 @@ export function BalancesPanel({
   onGoToTrips,
   onGoToTripExpenses,
   onGoToTripSettlements,
+  onGoToTripCashPool,
 }: BalancesPanelProps): ReactNode {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -136,6 +139,16 @@ export function BalancesPanel({
           </div>
           {selectedTrip && (
             <div className="flex flex-wrap items-center gap-2">
+              {onGoToTripCashPool && (
+                <button
+                  type="button"
+                  onClick={() => onGoToTripCashPool(selectedTrip.id)}
+                  className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+                >
+                  <PiggyBank className="h-4 w-4" aria-hidden="true" />
+                  Cash Pool
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onGoToTripExpenses(selectedTrip.id)}
@@ -278,6 +291,10 @@ export function BalancesPanel({
                 <strong className="font-mono text-slate-700">0</strong> Settled
               </span>
             </div>
+            <p className="mt-2.5 text-xs text-slate-500">
+              Net balances reflect Paid by, participant shares, and settlements only — separate from
+              Cash Pool contributions and funding allocations.
+            </p>
           </section>
 
           {/* Per-friend net balances */}

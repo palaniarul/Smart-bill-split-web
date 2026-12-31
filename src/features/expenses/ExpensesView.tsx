@@ -1,9 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, CheckCircle2, Users, X } from 'lucide-react';
-import type { Category, Expense, ExpenseParticipant, Friend, Trip } from '../../domain/entities/types';
+import type {
+  CashPoolContribution,
+  Category,
+  EntityId,
+  Expense,
+  ExpenseFundingAllocation,
+  ExpenseParticipant,
+  Friend,
+  Trip,
+  TripFriend,
+} from '../../domain/entities/types';
+import {
+  calculateTripCashPoolSummary,
+  type TripCashPoolSummary,
+} from '../../domain/cashPool/cashPoolEngine';
 import type { ExpenseInput } from '../../domain/expenses/moneyAndSplits';
 import type {
+  CashPoolRepository,
   CategoryRepository,
+  ExpenseFundingOptions,
   ExpenseRepository,
   ExpenseWithParticipants,
   FriendRepository,
@@ -11,6 +27,7 @@ import type {
 } from '../../data/repositories/interfaces';
 import type { ExpensesSubView } from '../../app/routes';
 import { useUnsavedChangesGuard } from '../../app/navigation';
+import { formatFundingErrorMessage } from '../cashPool/cashPoolLabels';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
 import { ExpenseDetailView } from './ExpenseDetailView';
 import { ExpenseForm } from './ExpenseForm';
@@ -21,6 +38,7 @@ export interface ExpensesViewProps {
   readonly friendRepository: FriendRepository;
   readonly categoryRepository: CategoryRepository;
   readonly expenseRepository: ExpenseRepository;
+  readonly cashPoolRepository?: CashPoolRepository;
   readonly subView: ExpensesSubView;
   readonly onNavigateHash: (hash: string) => void;
   readonly onReplaceHash?: (hash: string) => void;
@@ -31,6 +49,8 @@ export interface ExpensesViewProps {
 interface StatusBanner {
   readonly tone: 'success' | 'error';
   readonly message: string;
+  readonly actionLabel?: string;
+  readonly actionHash?: string;
 }
 
 interface GuardedExpenseFormScreenProps {
@@ -38,10 +58,14 @@ interface GuardedExpenseFormScreenProps {
   readonly backLabel: string;
   readonly trip: Trip;
   readonly tripFriends: readonly Friend[];
+  readonly tripLinks?: readonly TripFriend[];
+  readonly allFriendsMap?: ReadonlyMap<EntityId, Friend>;
   readonly categories: readonly Category[];
   readonly initialExpense?: Expense;
   readonly initialParticipants?: readonly ExpenseParticipant[];
-  readonly onSubmit: (input: ExpenseInput) => Promise<void>;
+  readonly initialAllocations?: readonly ExpenseFundingAllocation[];
+  readonly cashPoolSummary?: TripCashPoolSummary;
+  readonly onSubmit: (input: ExpenseInput, fundingOptions: ExpenseFundingOptions) => Promise<void>;
   readonly onLeave: () => void;
   readonly onLeaveAfterSave: () => void;
 }
@@ -51,9 +75,13 @@ function GuardedExpenseFormScreen({
   backLabel,
   trip,
   tripFriends,
+  tripLinks,
+  allFriendsMap,
   categories,
   initialExpense,
   initialParticipants,
+  initialAllocations,
+  cashPoolSummary,
   onSubmit,
   onLeave,
   onLeaveAfterSave,
@@ -80,12 +108,16 @@ function GuardedExpenseFormScreen({
         mode={mode}
         trip={trip}
         tripFriends={tripFriends}
+        tripLinks={tripLinks}
+        allFriendsMap={allFriendsMap}
         categories={categories}
         initialExpense={initialExpense}
         initialParticipants={initialParticipants}
+        initialAllocations={initialAllocations}
+        cashPoolSummary={cashPoolSummary}
         onDirtyChange={setIsDirty}
-        onSubmit={async (input) => {
-          await onSubmit(input);
+        onSubmit={async (input, fundingOptions) => {
+          await onSubmit(input, fundingOptions);
           guard.allowLeaveOnce();
           onLeaveAfterSave();
         }}
@@ -111,6 +143,7 @@ export function ExpensesView({
   friendRepository,
   categoryRepository,
   expenseRepository,
+  cashPoolRepository,
   subView,
   onNavigateHash,
   onReplaceHash,
@@ -121,7 +154,13 @@ export function ExpensesView({
   const [friends, setFriends] = useState<readonly Friend[]>([]);
   const [categories, setCategories] = useState<readonly Category[]>([]);
   const [tripFriendIds, setTripFriendIds] = useState<readonly string[]>([]);
+  const [tripLinks, setTripLinks] = useState<readonly TripFriend[]>([]);
   const [expenses, setExpenses] = useState<readonly ExpenseWithParticipants[]>([]);
+  const [tripContributions, setTripContributions] = useState<readonly CashPoolContribution[]>([]);
+  const [tripAllocations, setTripAllocations] = useState<readonly ExpenseFundingAllocation[]>([]);
+  const [detailAllocations, setDetailAllocations] = useState<readonly ExpenseFundingAllocation[]>(
+    [],
+  );
   const [selectedDetail, setSelectedDetail] = useState<ExpenseWithParticipants | undefined>(
     undefined,
   );
@@ -174,16 +213,34 @@ export function ExpensesView({
       }
 
       let nextTripFriendIds: string[] = [];
+      let nextTripLinks: TripFriend[] = [];
       let nextExpenses: readonly ExpenseWithParticipants[] = [];
+      let nextTripContributions: readonly CashPoolContribution[] = [];
+      let nextTripAllocations: readonly ExpenseFundingAllocation[] = [];
+      let nextDetailAllocations: readonly ExpenseFundingAllocation[] = [];
 
       if (targetTripId) {
-        const [tripLinks, tripExpenses] = await Promise.all([
-          friendRepository.listByTrip(targetTripId, { includeArchived: true }),
-          expenseRepository.listByTripWithParticipants(targetTripId, true),
-        ]);
+        const [loadedLinks, tripExpenses, loadedContribs, loadedAllocs, loadedDetailAllocs] =
+          await Promise.all([
+            friendRepository.listByTrip(targetTripId, { includeArchived: true }),
+            expenseRepository.listByTripWithParticipants(targetTripId, true),
+            cashPoolRepository
+              ? cashPoolRepository.listContributionsByTrip(targetTripId, true)
+              : Promise.resolve([]),
+            cashPoolRepository
+              ? cashPoolRepository.listAllocationsByTrip(targetTripId)
+              : Promise.resolve([]),
+            cashPoolRepository && detailRecord
+              ? cashPoolRepository.listAllocationsByExpense(detailRecord.expense.id)
+              : Promise.resolve([]),
+          ]);
         if (requestId !== requestIdRef.current) return;
-        nextTripFriendIds = tripLinks.map((entry) => entry.friend.id);
+        nextTripFriendIds = loadedLinks.map((entry) => entry.friend.id);
+        nextTripLinks = loadedLinks.map((entry) => entry.link);
         nextExpenses = tripExpenses;
+        nextTripContributions = loadedContribs;
+        nextTripAllocations = loadedAllocs;
+        nextDetailAllocations = loadedDetailAllocs;
       }
 
       setTrips(loadedTrips);
@@ -192,7 +249,11 @@ export function ExpensesView({
       setSelectedDetail(detailRecord);
       setActiveTripId(targetTripId);
       setTripFriendIds(nextTripFriendIds);
+      setTripLinks(nextTripLinks);
       setExpenses(nextExpenses);
+      setTripContributions(nextTripContributions);
+      setTripAllocations(nextTripAllocations);
+      setDetailAllocations(nextDetailAllocations);
     } catch (error: unknown) {
       if (requestId !== requestIdRef.current) return;
       setLoadError(
@@ -203,7 +264,14 @@ export function ExpensesView({
         setLoading(false);
       }
     }
-  }, [tripRepository, friendRepository, categoryRepository, expenseRepository, subView]);
+  }, [
+    tripRepository,
+    friendRepository,
+    categoryRepository,
+    expenseRepository,
+    cashPoolRepository,
+    subView,
+  ]);
 
   useEffect(() => {
     void loadBaseAndTrip();
@@ -224,20 +292,65 @@ export function ExpensesView({
     [tripFriends],
   );
 
+  const allocationsByExpenseId = useMemo(() => {
+    const map = new Map<EntityId, ExpenseFundingAllocation[]>();
+    for (const alloc of tripAllocations) {
+      const list = map.get(alloc.expenseId) ?? [];
+      list.push(alloc);
+      map.set(alloc.expenseId, list);
+    }
+    return map;
+  }, [tripAllocations]);
+
+  const createCashPoolSummary = useMemo((): TripCashPoolSummary | undefined => {
+    if (!selectedTrip || !cashPoolRepository) return undefined;
+    return calculateTripCashPoolSummary({
+      trip: selectedTrip,
+      contributions: tripContributions,
+      expenses: expenses.map((entry) => entry.expense),
+      allocations: tripAllocations,
+    });
+  }, [selectedTrip, cashPoolRepository, tripContributions, expenses, tripAllocations]);
+
+  const editCashPoolSummary = useMemo((): TripCashPoolSummary | undefined => {
+    if (!selectedTrip || !cashPoolRepository || !selectedDetail) return undefined;
+    return calculateTripCashPoolSummary({
+      trip: selectedTrip,
+      contributions: tripContributions,
+      expenses: expenses.map((entry) => entry.expense),
+      allocations: tripAllocations,
+      excludeExpenseId: selectedDetail.expense.id,
+    });
+  }, [
+    selectedTrip,
+    cashPoolRepository,
+    selectedDetail,
+    tripContributions,
+    expenses,
+    tripAllocations,
+  ]);
+
   const notifyAndRefresh = async (message: string): Promise<void> => {
     await loadBaseAndTrip();
     onDataChanged();
     setBanner({ tone: 'success', message });
   };
 
-  const handleCreateExpense = async (input: ExpenseInput): Promise<void> => {
-    const created = await expenseRepository.create(input);
+  const handleCreateExpense = async (
+    input: ExpenseInput,
+    fundingOptions: ExpenseFundingOptions,
+  ): Promise<void> => {
+    const created = await expenseRepository.create(input, fundingOptions);
     onDataChanged();
     setBanner({ tone: 'success', message: `Expense "${created.expense.description}" saved.` });
   };
 
-  const handleUpdateExpense = async (expenseId: string, input: ExpenseInput): Promise<void> => {
-    const updated = await expenseRepository.update(expenseId, input);
+  const handleUpdateExpense = async (
+    expenseId: string,
+    input: ExpenseInput,
+    fundingOptions: ExpenseFundingOptions,
+  ): Promise<void> => {
+    const updated = await expenseRepository.update(expenseId, input, fundingOptions);
     onDataChanged();
     setBanner({ tone: 'success', message: `Expense "${updated.expense.description}" updated.` });
   };
@@ -259,10 +372,26 @@ export function ExpensesView({
       const restored = await expenseRepository.restore(expenseId);
       await notifyAndRefresh(`Expense "${restored.description}" restored.`);
     } catch (error: unknown) {
+      const raw = error instanceof Error ? error.message : 'Could not restore expense.';
+      const friendly = selectedTrip
+        ? formatFundingErrorMessage(
+            raw,
+            allFriendsMap,
+            selectedTrip.currencyCode,
+            selectedTrip.currencyExponent,
+          )
+        : raw;
+      const isPoolFailure = /cash pool/i.test(raw);
       setBanner({
         tone: 'error',
-        message: error instanceof Error ? error.message : 'Could not restore expense.',
+        message: friendly,
+        actionLabel: isPoolFailure && selectedTrip ? 'View Cash Pool' : undefined,
+        actionHash:
+          isPoolFailure && selectedTrip
+            ? `#/trips/${encodeURIComponent(selectedTrip.id)}/cash-pool`
+            : undefined,
       });
+      throw error;
     }
   };
 
@@ -277,11 +406,20 @@ export function ExpensesView({
               : 'border-emerald-200 bg-emerald-50 text-emerald-900'
           }`}
         >
-          <span className="flex items-center gap-2">
+          <span className="flex flex-wrap items-center gap-2">
             {banner.tone === 'success' && (
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
             )}
-            {banner.message}
+            <span>{banner.message}</span>
+            {banner.actionLabel && banner.actionHash && (
+              <button
+                type="button"
+                onClick={() => onNavigateHash(banner.actionHash!)}
+                className="font-semibold underline underline-offset-2 hover:opacity-80"
+              >
+                {banner.actionLabel}
+              </button>
+            )}
           </span>
           <button
             type="button"
@@ -361,7 +499,10 @@ export function ExpensesView({
             backLabel="Back to Expenses"
             trip={selectedTrip}
             tripFriends={tripFriends}
+            tripLinks={tripLinks}
+            allFriendsMap={allFriendsMap}
             categories={categories}
+            cashPoolSummary={createCashPoolSummary}
             onSubmit={handleCreateExpense}
             onLeave={() => backOrFallback(`#/expenses/trip/${encodeURIComponent(selectedTrip.id)}`)}
             onLeaveAfterSave={() =>
@@ -394,10 +535,16 @@ export function ExpensesView({
               backLabel="Cancel Editing"
               trip={selectedTrip}
               tripFriends={tripFriends}
+              tripLinks={tripLinks}
+              allFriendsMap={allFriendsMap}
               categories={categories}
               initialExpense={selectedDetail.expense}
               initialParticipants={selectedDetail.participants}
-              onSubmit={(input) => handleUpdateExpense(selectedDetail.expense.id, input)}
+              initialAllocations={detailAllocations}
+              cashPoolSummary={editCashPoolSummary}
+              onSubmit={(input, fundingOptions) =>
+                handleUpdateExpense(selectedDetail.expense.id, input, fundingOptions)
+              }
               onLeave={() =>
                 backOrFallback(`#/expenses/${encodeURIComponent(selectedDetail.expense.id)}`)
               }
@@ -429,6 +576,12 @@ export function ExpensesView({
             trip={selectedTrip}
             allFriendsMap={allFriendsMap}
             categories={categories}
+            allocations={detailAllocations}
+            onOpenCashPool={
+              cashPoolRepository
+                ? (tripId) => onNavigateHash(`#/trips/${encodeURIComponent(tripId)}/cash-pool`)
+                : undefined
+            }
             onBack={() =>
               backOrFallback(`#/expenses/trip/${encodeURIComponent(selectedTrip.id)}`)
             }
@@ -465,6 +618,12 @@ export function ExpensesView({
           allFriendsMap={allFriendsMap}
           categories={categories}
           expenses={expenses}
+          allocationsByExpenseId={cashPoolRepository ? allocationsByExpenseId : undefined}
+          onOpenCashPool={
+            cashPoolRepository
+              ? (tripId) => onNavigateHash(`#/trips/${encodeURIComponent(tripId)}/cash-pool`)
+              : undefined
+          }
           onAddExpense={(tripId) =>
             onNavigateHash(`#/expenses/trip/${encodeURIComponent(tripId)}/new`)
           }

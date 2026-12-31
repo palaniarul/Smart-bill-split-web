@@ -67,6 +67,9 @@ export const APP_ROUTES: readonly RouteDefinition[] = [
 export type TripsSubView =
   | { readonly kind: 'trips' }
   | { readonly kind: 'trip_detail'; readonly tripId: string }
+  | { readonly kind: 'cash_pool'; readonly tripId: string }
+  | { readonly kind: 'cash_pool_create'; readonly tripId: string }
+  | { readonly kind: 'cash_pool_edit'; readonly tripId: string; readonly contributionId: string }
   | { readonly kind: 'friends' };
 
 export type ExpensesSubView =
@@ -144,7 +147,42 @@ export function resolveHashRoute(rawHash: string): ResolvedRoute {
   }
 
   if (normalized.startsWith('#/trips/') && defaultRoute) {
-    const tripId = safeDecodeParam(normalized.slice('#/trips/'.length));
+    const rest = normalized.slice('#/trips/'.length);
+    const cashPoolSuffix = '/cash-pool';
+    const cashPoolIdx = rest.indexOf(cashPoolSuffix);
+    if (cashPoolIdx > 0) {
+      const tripId = safeDecodeParam(rest.slice(0, cashPoolIdx));
+      const afterCashPool = rest.slice(cashPoolIdx + cashPoolSuffix.length);
+      if (tripId) {
+        if (afterCashPool === '') {
+          return {
+            kind: 'matched',
+            route: defaultRoute,
+            subView: { kind: 'cash_pool', tripId },
+          };
+        }
+        if (afterCashPool === '/new') {
+          return {
+            kind: 'matched',
+            route: defaultRoute,
+            subView: { kind: 'cash_pool_create', tripId },
+          };
+        }
+        if (afterCashPool.startsWith('/') && afterCashPool.endsWith('/edit')) {
+          const contributionId = safeDecodeParam(afterCashPool.slice(1, -'/edit'.length));
+          if (contributionId) {
+            return {
+              kind: 'matched',
+              route: defaultRoute,
+              subView: { kind: 'cash_pool_edit', tripId, contributionId },
+            };
+          }
+        }
+        return { kind: 'not_found', rawHash: normalized };
+      }
+      return { kind: 'not_found', rawHash: normalized };
+    }
+    const tripId = safeDecodeParam(rest);
     if (tripId) {
       return {
         kind: 'matched',

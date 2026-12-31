@@ -217,8 +217,8 @@ export function TripForm({
             className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900"
           >
             Currency and minor-unit decimals cannot be changed because this trip already has
-            recorded expenses or settlements (including deleted records). Create a new trip to use
-            a different currency.
+            recorded expenses, settlements, or Cash Pool contributions (including deleted records).
+            Create a new trip to use a different currency.
           </p>
         )}
         <div className="mt-2 flex flex-wrap gap-1.5">

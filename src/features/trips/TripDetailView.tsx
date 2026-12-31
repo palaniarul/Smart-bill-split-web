@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   CalendarDays,
   Pencil,
+  PiggyBank,
   Receipt,
   RotateCcw,
   Share2,
@@ -12,6 +13,8 @@ import {
   Users,
 } from 'lucide-react';
 import type { Friend, Trip } from '../../domain/entities/types';
+import type { TripCashPoolSummary } from '../../domain/cashPool/cashPoolEngine';
+import { formatMinorAmount } from '../../domain/expenses/moneyAndSplits';
 import type { FriendInput, TripInput } from '../../domain/validation/guards';
 import type { FriendWithLink } from '../../data/repositories/interfaces';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
@@ -30,6 +33,8 @@ export interface TripDetailViewProps {
   readonly onArchiveFriend: (friendId: string) => Promise<void>;
   readonly onRestoreFriend: (friendId: string) => Promise<void>;
   readonly onOpenExpenses?: (tripId: string) => void;
+  readonly onOpenCashPool?: (tripId: string) => void;
+  readonly cashPoolSummary?: TripCashPoolSummary;
   readonly onOpenShareDialog?: (trip: Trip) => void;
   readonly currencyLocked?: boolean;
 }
@@ -53,6 +58,8 @@ export function TripDetailView({
   onArchiveFriend,
   onRestoreFriend,
   onOpenExpenses,
+  onOpenCashPool,
+  cashPoolSummary,
   onOpenShareDialog,
   currencyLocked = false,
 }: TripDetailViewProps): ReactNode {
@@ -202,7 +209,8 @@ export function TripDetailView({
           </dl>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <p className="text-[11px] text-slate-500">
-              Balances, settlements, and reports arrive in milestones M4–M5.
+              Manage expenses, balances, settlements, reports, and local Cash Pool funds for this
+              trip.
             </p>
             {onOpenExpenses && (
               <button
@@ -215,6 +223,73 @@ export function TripDetailView({
               </button>
             )}
           </div>
+        </section>
+      )}
+
+      {/* Compact Cash Pool Summary Card */}
+      {onOpenCashPool && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                <PiggyBank className="h-4 w-4 text-brand-700" aria-hidden="true" />
+                Cash Pool (Optional)
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Local-only upfront deposits derived separately from split balances.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenCashPool(trip.id)}
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 py-2 text-sm font-medium text-brand-800 transition hover:bg-brand-100"
+            >
+              <PiggyBank className="h-4 w-4" aria-hidden="true" />
+              {cashPoolSummary && cashPoolSummary.totalContributedMinor > 0
+                ? 'Manage Cash Pool'
+                : 'Set Up Cash Pool'}
+            </button>
+          </div>
+          {cashPoolSummary && (
+            <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-xl bg-slate-50 p-3">
+                <dt className="text-xs text-slate-500">Total Contributed</dt>
+                <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                  {formatMinorAmount(
+                    cashPoolSummary.totalContributedMinor,
+                    trip.currencyCode,
+                    trip.currencyExponent,
+                  )}
+                </dd>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3">
+                <dt className="text-xs text-slate-500">Total Allocated</dt>
+                <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                  {formatMinorAmount(
+                    cashPoolSummary.totalAllocatedMinor,
+                    trip.currencyCode,
+                    trip.currencyExponent,
+                  )}
+                </dd>
+              </div>
+              <div className="rounded-xl bg-brand-50 p-3 ring-1 ring-brand-100">
+                <dt className="text-xs font-medium text-brand-800">Total Available</dt>
+                <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-brand-800">
+                  {formatMinorAmount(
+                    cashPoolSummary.totalAvailableMinor,
+                    trip.currencyCode,
+                    trip.currencyExponent,
+                  )}
+                </dd>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3">
+                <dt className="text-xs text-slate-500">Active contributors</dt>
+                <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900">
+                  {cashPoolSummary.rows.filter((r) => r.totalContributedMinor > 0).length}
+                </dd>
+              </div>
+            </dl>
+          )}
         </section>
       )}
 

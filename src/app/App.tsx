@@ -54,7 +54,6 @@ const defaultCategoryRepo = new DexieCategoryRepository(defaultDb);
 const defaultExpenseRepo = new DexieExpenseRepository(defaultDb, defaultCoordinator);
 const defaultCashPoolRepo = new DexieCashPoolRepository(defaultDb, defaultCoordinator);
 const defaultSettlementRepo = new DexieSettlementRepository(defaultDb, defaultCoordinator);
-void defaultCashPoolRepo;
 const loadTripSettlements = (tripId: string) => defaultSettlementRepo.listByTrip(tripId, true);
 
 async function loadRecoveryStatus(): Promise<RecoveryBannerStatus> {
@@ -234,6 +233,7 @@ export function App(): ReactNode {
         friendRepository={defaultFriendRepo}
         categoryRepository={defaultCategoryRepo}
         expenseRepository={defaultExpenseRepo}
+        cashPoolRepository={defaultCashPoolRepo}
         settlementRepository={defaultSettlementRepo}
         loadTripSettlements={loadTripSettlements}
         backupService={defaultBackupService}

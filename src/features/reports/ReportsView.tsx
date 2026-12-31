@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
+  CashPoolContribution,
   Category,
   EntityId,
+  ExpenseFundingAllocation,
   ExpenseParticipant,
   Friend,
   Settlement,
   Trip,
 } from '../../domain/entities/types';
+import {
+  calculateTripCashPoolSummary,
+  type TripCashPoolSummary,
+} from '../../domain/cashPool/cashPoolEngine';
 import { computeTripReports, type TripReportSummary } from '../../domain/reports/tripReports';
 import type {
+  CashPoolRepository,
   CategoryRepository,
   ExpenseRepository,
   ExpenseWithParticipants,
@@ -17,6 +24,7 @@ import type {
   TripRepository,
 } from '../../data/repositories/interfaces';
 import type { ReportsSubView } from '../../app/routes';
+import { computePaymentModeBreakdown } from '../cashPool/cashPoolLabels';
 import { ReportsPanel } from './ReportsPanel';
 
 export interface ReportsViewProps {
@@ -24,6 +32,7 @@ export interface ReportsViewProps {
   readonly friendRepository: FriendRepository;
   readonly categoryRepository: CategoryRepository;
   readonly expenseRepository: ExpenseRepository;
+  readonly cashPoolRepository?: CashPoolRepository;
   readonly settlementRepository: SettlementRepository;
   readonly subView: ReportsSubView;
   readonly onNavigateHash: (hash: string) => void;
@@ -35,6 +44,7 @@ export function ReportsView({
   friendRepository,
   categoryRepository,
   expenseRepository,
+  cashPoolRepository,
   settlementRepository,
   subView,
   onNavigateHash,
@@ -54,6 +64,8 @@ export function ReportsView({
     readonly ExpenseWithParticipants[]
   >([]);
   const [settlements, setSettlements] = useState<readonly Settlement[]>([]);
+  const [tripContributions, setTripContributions] = useState<readonly CashPoolContribution[]>([]);
+  const [tripAllocations, setTripAllocations] = useState<readonly ExpenseFundingAllocation[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -87,14 +99,23 @@ export function ReportsView({
         setTripFriends([]);
         setExpensesWithParticipants([]);
         setSettlements([]);
+        setTripContributions([]);
+        setTripAllocations([]);
         return;
       }
 
-      const [tripLinks, loadedExpenses, loadedSettlements] = await Promise.all([
-        friendRepository.listByTrip(targetTripId, { includeArchived: true }),
-        expenseRepository.listByTripWithParticipants(targetTripId, true),
-        settlementRepository.listByTrip(targetTripId, true),
-      ]);
+      const [tripLinks, loadedExpenses, loadedSettlements, loadedContributions, loadedAllocations] =
+        await Promise.all([
+          friendRepository.listByTrip(targetTripId, { includeArchived: true }),
+          expenseRepository.listByTripWithParticipants(targetTripId, true),
+          settlementRepository.listByTrip(targetTripId, true),
+          cashPoolRepository
+            ? cashPoolRepository.listContributionsByTrip(targetTripId, true)
+            : Promise.resolve([]),
+          cashPoolRepository
+            ? cashPoolRepository.listAllocationsByTrip(targetTripId)
+            : Promise.resolve([]),
+        ]);
       if (requestId !== requestIdRef.current) return;
 
       const referencedIds = new Set<EntityId>(tripLinks.map((entry) => entry.friend.id));
@@ -115,6 +136,8 @@ export function ReportsView({
       setTripFriends(allFriends.filter((friend) => referencedIds.has(friend.id)));
       setExpensesWithParticipants(loadedExpenses);
       setSettlements(loadedSettlements);
+      setTripContributions(loadedContributions);
+      setTripAllocations(loadedAllocations);
     } catch (error: unknown) {
       if (requestId !== requestIdRef.current) return;
       setLoadError(
@@ -130,6 +153,7 @@ export function ReportsView({
     friendRepository,
     categoryRepository,
     expenseRepository,
+    cashPoolRepository,
     settlementRepository,
     subView,
   ]);
@@ -160,6 +184,26 @@ export function ReportsView({
       settlements,
     });
   }, [selectedTrip, tripFriends, categories, expensesWithParticipants, settlements]);
+
+  const cashPoolSummary = useMemo((): TripCashPoolSummary | undefined => {
+    if (!selectedTrip || !cashPoolRepository) return undefined;
+    return calculateTripCashPoolSummary({
+      trip: selectedTrip,
+      contributions: tripContributions,
+      expenses: expensesWithParticipants.map((entry) => entry.expense),
+      allocations: tripAllocations,
+    });
+  }, [selectedTrip, cashPoolRepository, tripContributions, expensesWithParticipants, tripAllocations]);
+
+  const paymentModeBreakdown = useMemo(() => {
+    if (!selectedTrip || !cashPoolRepository) return undefined;
+    return computePaymentModeBreakdown(
+      expensesWithParticipants.map((entry) => entry.expense),
+      tripAllocations,
+      selectedTrip.id,
+      selectedTrip.currencyCode,
+    );
+  }, [selectedTrip, cashPoolRepository, expensesWithParticipants, tripAllocations]);
 
   if (loading) {
     return (
@@ -192,6 +236,8 @@ export function ReportsView({
       trips={trips}
       selectedTrip={selectedTrip}
       report={report}
+      cashPoolSummary={cashPoolSummary}
+      paymentModeBreakdown={paymentModeBreakdown}
       onSelectTrip={(tripId) => {
         replaceOrNavigate(`#/reports/trip/${encodeURIComponent(tripId)}`);
       }}
@@ -201,6 +247,11 @@ export function ReportsView({
       }
       onGoToTripSettlements={(tripId) =>
         replaceOrNavigate(`#/settlements/trip/${encodeURIComponent(tripId)}`)
+      }
+      onGoToTripCashPool={
+        cashPoolRepository
+          ? (tripId) => onNavigateHash(`#/trips/${encodeURIComponent(tripId)}/cash-pool`)
+          : undefined
       }
     />
   );

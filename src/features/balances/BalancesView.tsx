@@ -180,6 +180,9 @@ export function BalancesView({
       onGoToTripSettlements={(tripId) =>
         replaceOrNavigate(`#/settlements/trip/${encodeURIComponent(tripId)}`)
       }
+      onGoToTripCashPool={(tripId) =>
+        onNavigateHash(`#/trips/${encodeURIComponent(tripId)}/cash-pool`)
+      }
     />
   );
 }

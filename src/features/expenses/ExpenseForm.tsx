@@ -5,11 +5,21 @@ import type {
   Category,
   EntityId,
   Expense,
+  ExpenseFundingAllocation,
   ExpenseParticipant,
+  ExpensePaymentMode,
   Friend,
   SplitMethod,
   Trip,
+  TripFriend,
 } from '../../domain/entities/types';
+import {
+  buildFriendPoolAllocationKey,
+  evaluateTripFriendEligibility,
+  validateExpenseFunding,
+  type ExpenseFundingAllocationInput,
+  type TripCashPoolSummary,
+} from '../../domain/cashPool/cashPoolEngine';
 import {
   computeEqualSplitShares,
   formatMinorAmount,
@@ -20,8 +30,22 @@ import {
   type ExpenseInput,
 } from '../../domain/expenses/moneyAndSplits';
 import { getTodayLocalDate } from '../../domain/validation/guards';
-import { RepositoryValidationError } from '../../data/repositories/interfaces';
+import {
+  RepositoryValidationError,
+  type ExpenseFundingOptions,
+} from '../../data/repositories/interfaces';
+import {
+  PAYMENT_MODE_OPTIONS,
+  formatFundingErrorMessage,
+} from '../cashPool/cashPoolLabels';
+import { ConfirmDialog } from '../shared/ConfirmDialog';
 import { AmountCalculatorModal } from './AmountCalculatorModal';
+import {
+  ExpenseFundingSection,
+  createDraftRowFromAllocation,
+  createEmptyFundingRow,
+  type FundingAllocationDraftRow,
+} from './ExpenseFundingSection';
 
 export interface ExpenseFormProps {
   readonly mode: 'create' | 'edit';
@@ -30,9 +54,23 @@ export interface ExpenseFormProps {
   readonly categories: readonly Category[];
   readonly initialExpense?: Expense;
   readonly initialParticipants?: readonly ExpenseParticipant[];
-  readonly onSubmit: (input: ExpenseInput) => Promise<void>;
+  readonly initialAllocations?: readonly ExpenseFundingAllocation[];
+  /** Cash Pool summary computed EXCLUDING initialExpense?.id during edit. */
+  readonly cashPoolSummary?: TripCashPoolSummary;
+  readonly allFriendsMap?: ReadonlyMap<EntityId, Friend>;
+  readonly tripLinks?: readonly TripFriend[];
+  readonly onSubmit: (input: ExpenseInput, fundingOptions: ExpenseFundingOptions) => Promise<void>;
   readonly onCancel: () => void;
   readonly onDirtyChange?: (dirty: boolean) => void;
+}
+
+function serializeFundingRows(rows: readonly FundingAllocationDraftRow[]): string {
+  return rows
+    .map(
+      (row) =>
+        `${row.sourceType}:${row.contributorFriendId}:${row.paymentMode}:${row.amountRaw}`,
+    )
+    .join('|');
 }
 
 export function ExpenseForm({
@@ -42,6 +80,10 @@ export function ExpenseForm({
   categories,
   initialExpense,
   initialParticipants = [],
+  initialAllocations = [],
+  cashPoolSummary,
+  allFriendsMap,
+  tripLinks,
   onSubmit,
   onCancel,
   onDirtyChange,
@@ -50,10 +92,16 @@ export function ExpenseForm({
     () =>
       new Set<EntityId>(
         mode === 'edit' && initialExpense
-          ? [initialExpense.payerFriendId, ...initialParticipants.map((p) => p.friendId)]
+          ? [
+              initialExpense.payerFriendId,
+              ...initialParticipants.map((p) => p.friendId),
+              ...initialAllocations
+                .map((a) => a.contributorFriendId)
+                .filter((id): id is EntityId => id !== null),
+            ]
           : [],
       ),
-    [mode, initialExpense, initialParticipants],
+    [mode, initialExpense, initialParticipants, initialAllocations],
   );
 
   // Active friends always available; archived friends shown ONLY when already attached historically during edit.
@@ -65,10 +113,66 @@ export function ExpenseForm({
     [tripFriends, historicalFriendIds],
   );
 
-  const friendMap = useMemo(
-    () => new Map(selectableFriends.map((friend) => [friend.id, friend])),
-    [selectableFriends],
-  );
+  const friendMap = useMemo(() => {
+    if (allFriendsMap) return allFriendsMap;
+    return new Map(selectableFriends.map((friend) => [friend.id, friend]));
+  }, [allFriendsMap, selectableFriends]);
+
+  const linkByFriendId = useMemo(() => {
+    const map = new Map<EntityId, TripFriend>();
+    if (tripLinks) {
+      for (const link of tripLinks) {
+        if (link.tripId === trip.id) {
+          map.set(link.friendId, link);
+        }
+      }
+    }
+    return map;
+  }, [tripLinks, trip.id]);
+
+  const eligibleFundingFriends = useMemo(() => {
+    return tripFriends
+      .filter((friend) => {
+        if (tripLinks) {
+          return evaluateTripFriendEligibility(friend, linkByFriendId.get(friend.id))
+            .isEligibleForNewFunding;
+        }
+        return friend.archivedAt === null;
+      })
+      .sort((a, b) =>
+        a.displayName.localeCompare(b.displayName, undefined, { sensitivity: 'base' }),
+      );
+  }, [tripFriends, tripLinks, linkByFriendId]);
+
+  const historicalAllocationKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (mode === 'edit' && initialExpense) {
+      for (const alloc of initialAllocations) {
+        if (alloc.sourceType === 'FRIEND_POOL' && alloc.contributorFriendId !== null) {
+          keys.add(
+            buildFriendPoolAllocationKey(
+              initialExpense.id,
+              alloc.contributorFriendId,
+              alloc.paymentMode,
+            ),
+          );
+        }
+      }
+    }
+    return keys;
+  }, [mode, initialExpense, initialAllocations]);
+
+  const historicalPersonalFriendIds = useMemo(() => {
+    const ids = new Set<EntityId>();
+    if (mode === 'edit') {
+      for (const alloc of initialAllocations) {
+        if (alloc.sourceType === 'PERSONAL' && alloc.contributorFriendId !== null) {
+          ids.add(alloc.contributorFriendId);
+        }
+      }
+    }
+    return ids;
+  }, [mode, initialAllocations]);
 
   const [description, setDescription] = useState(initialExpense?.description ?? '');
   const [amountRaw, setAmountRaw] = useState(() =>
@@ -105,6 +209,22 @@ export function ExpenseForm({
       return initial;
     },
   );
+  const [paymentMode, setPaymentMode] = useState<ExpensePaymentMode | ''>(
+    initialExpense?.paymentMode ?? '',
+  );
+  // Mandatory Clarification 1: retain ordinary paymentMode ONLY within the current edit session;
+  // never invent Cash/UPI/Credit Card when none existed.
+  const lastOrdinaryPaymentModeRef = useRef<ExpensePaymentMode | null>(
+    initialExpense?.paymentMode ?? null,
+  );
+  const [fundingEnabled, setFundingEnabled] = useState<boolean>(initialAllocations.length > 0);
+  const [fundingRows, setFundingRows] = useState<readonly FundingAllocationDraftRow[]>(() =>
+    initialAllocations.map((alloc) => createDraftRowFromAllocation(alloc, trip.currencyExponent)),
+  );
+  const [confirmRemoveFundingOpen, setConfirmRemoveFundingOpen] = useState(false);
+  const nextFundingLocalIdRef = useRef(1);
+  const createLocalFundingId = (): string => `row-${nextFundingLocalIdRef.current++}`;
+
   const [notes, setNotes] = useState(initialExpense?.notes ?? '');
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string>>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -136,12 +256,16 @@ export function ExpenseForm({
     splitMethod,
     participantKey: [...selectedParticipantIds].sort().join('|'),
     customShareKey: serializeCustomShares(customShareInputs),
+    paymentMode,
+    fundingEnabled,
+    fundingRowsKey: serializeFundingRows(fundingRows),
     notes,
   }));
 
   const isDirty = useMemo(() => {
     const participantKey = [...selectedParticipantIds].sort().join('|');
     const customShareKey = serializeCustomShares(customShareInputs);
+    const fundingRowsKey = serializeFundingRows(fundingRows);
     return (
       description !== initialSnapshot.description ||
       amountRaw !== initialSnapshot.amountRaw ||
@@ -151,6 +275,9 @@ export function ExpenseForm({
       splitMethod !== initialSnapshot.splitMethod ||
       participantKey !== initialSnapshot.participantKey ||
       customShareKey !== initialSnapshot.customShareKey ||
+      paymentMode !== initialSnapshot.paymentMode ||
+      fundingEnabled !== initialSnapshot.fundingEnabled ||
+      fundingRowsKey !== initialSnapshot.fundingRowsKey ||
       notes !== initialSnapshot.notes
     );
   }, [
@@ -162,6 +289,9 @@ export function ExpenseForm({
     splitMethod,
     selectedParticipantIds,
     customShareInputs,
+    paymentMode,
+    fundingEnabled,
+    fundingRows,
     notes,
     initialSnapshot,
   ]);
@@ -258,6 +388,61 @@ export function ExpenseForm({
     }
   };
 
+  const handleToggleFunding = (): void => {
+    setSubmitError(null);
+    if (fundingEnabled) {
+      // Mandatory Clarification 1: existing funded expenses require explicit confirmation before removing allocations.
+      if (mode === 'edit' && initialAllocations.length > 0) {
+        setConfirmRemoveFundingOpen(true);
+        return;
+      }
+      setFundingEnabled(false);
+      setFundingRows([]);
+      // Restore previously selected ordinary mode ONLY if retained in this edit session; otherwise null ('').
+      setPaymentMode(lastOrdinaryPaymentModeRef.current ?? '');
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        for (const key of Object.keys(next)) {
+          if (key.startsWith('fundingAllocations') || key === 'paymentMode') {
+            delete next[key];
+          }
+        }
+        return next;
+      });
+      return;
+    }
+
+    setFundingEnabled(true);
+    setPaymentMode('');
+    if (fundingRows.length === 0) {
+      const defaultFriendId = eligibleFundingFriends[0]?.id ?? '';
+      setFundingRows([
+        createEmptyFundingRow(
+          createLocalFundingId(),
+          defaultFriendId,
+          defaultFriendId ? 'FRIEND_POOL' : 'PERSONAL',
+        ),
+      ]);
+    }
+  };
+
+  const handleConfirmRemoveFunding = (): void => {
+    setConfirmRemoveFundingOpen(false);
+    setFundingEnabled(false);
+    setFundingRows([]);
+    // Mandatory Clarification 1: never invent Cash/UPI/Credit Card; keep '' (null) unless retained in session.
+    setPaymentMode(lastOrdinaryPaymentModeRef.current ?? '');
+    setFieldErrors((prev) => {
+      const next = { ...prev };
+      for (const key of Object.keys(next)) {
+        if (key.startsWith('fundingAllocations') || key === 'paymentMode') {
+          delete next[key];
+        }
+      }
+      return next;
+    });
+  };
+
   const handleSubmit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     setSubmitError(null);
@@ -306,21 +491,142 @@ export function ExpenseForm({
       validCategoryIds: validCatIds,
     });
 
-    if (!check.ok) {
-      setFieldErrors(check.errors);
+    const combinedErrors: Record<string, string> = check.ok ? {} : { ...check.errors };
+
+    let fundingOptions: ExpenseFundingOptions;
+    if (fundingEnabled) {
+      if (fundingRows.length === 0) {
+        combinedErrors.fundingAllocations =
+          'Add at least one funding allocation row or turn off funding allocation.';
+        fundingOptions = { paymentMode: null, fundingAllocations: [] };
+      } else {
+        const parsedFundingInputs: ExpenseFundingAllocationInput[] = [];
+        let hasInvalidRowAmount = false;
+        for (let i = 0; i < fundingRows.length; i += 1) {
+          const row = fundingRows[i]!;
+          const parsedRowAmount = parseAmountToMinor(row.amountRaw, trip.currencyExponent);
+          if (!parsedRowAmount.ok) {
+            combinedErrors[`fundingAllocations[${i}].amountMinor`] = parsedRowAmount.error;
+            hasInvalidRowAmount = true;
+            parsedFundingInputs.push({
+              sourceType: row.sourceType,
+              contributorFriendId: row.contributorFriendId === '' ? null : row.contributorFriendId,
+              amountMinor: 0,
+              paymentMode: row.paymentMode === '' ? null : row.paymentMode,
+            });
+          } else {
+            parsedFundingInputs.push({
+              sourceType: row.sourceType,
+              contributorFriendId: row.contributorFriendId === '' ? null : row.contributorFriendId,
+              amountMinor: parsedRowAmount.amountMinor,
+              paymentMode: row.paymentMode === '' ? null : row.paymentMode,
+            });
+          }
+        }
+
+        if (!hasInvalidRowAmount) {
+          const expenseIdForCheck = initialExpense?.id ?? '__NEW__';
+          const availableMap = new Map<EntityId, number>();
+          if (cashPoolSummary) {
+            for (const [fid, bal] of cashPoolSummary.balancesByFriendId.entries()) {
+              availableMap.set(fid, bal.availableMinor);
+            }
+          }
+          const fundingCheck = validateExpenseFunding({
+            expenseId: expenseIdForCheck,
+            expenseTotalAmountMinor: parsedAmount.amountMinor,
+            expensePaymentMode: null,
+            allocations: parsedFundingInputs,
+            availablePoolByFriendId: availableMap,
+            checkFriendEligibility: (friendId, sourceType, modeValue) => {
+              if (sourceType === 'FRIEND_POOL') {
+                const key = buildFriendPoolAllocationKey(expenseIdForCheck, friendId, modeValue);
+                if (historicalAllocationKeys.has(key)) {
+                  return { ok: true };
+                }
+              } else if (historicalPersonalFriendIds.has(friendId)) {
+                return { ok: true };
+              }
+              const friend = friendMap.get(friendId) ?? tripFriends.find((f) => f.id === friendId);
+              if (tripLinks) {
+                const eligibility = evaluateTripFriendEligibility(friend, linkByFriendId.get(friendId));
+                return eligibility.isEligibleForNewFunding
+                  ? { ok: true }
+                  : {
+                      ok: false,
+                      reason:
+                        eligibility.reason ??
+                        'This contributor cannot be used for new funding.',
+                    };
+              }
+              if (!friend) {
+                return { ok: false, reason: 'Contributor does not exist.' };
+              }
+              if (friend.archivedAt !== null) {
+                return {
+                  ok: false,
+                  reason:
+                    'Archived friends cannot be used for new Cash Pool contributions or funding.',
+                };
+              }
+              return { ok: true };
+            },
+          });
+
+          if (!fundingCheck.ok) {
+            for (const [errKey, errMsg] of Object.entries(fundingCheck.errors)) {
+              combinedErrors[errKey] = formatFundingErrorMessage(
+                errMsg,
+                friendMap,
+                trip.currencyCode,
+                trip.currencyExponent,
+              );
+            }
+          }
+        }
+        fundingOptions = { paymentMode: null, fundingAllocations: parsedFundingInputs };
+      }
+    } else {
+      fundingOptions = {
+        paymentMode: paymentMode === '' ? null : paymentMode,
+        fundingAllocations: [],
+      };
+    }
+
+    if (Object.keys(combinedErrors).length > 0) {
+      setFieldErrors(combinedErrors);
       return;
     }
 
     setFieldErrors({});
     setSubmitting(true);
     try {
-      await onSubmit(input);
+      await onSubmit(input, fundingOptions);
     } catch (error: unknown) {
       if (error instanceof RepositoryValidationError) {
-        setFieldErrors(error.fieldErrors);
-        setSubmitError(error.message);
+        const translatedFieldErrors: Record<string, string> = {};
+        for (const [key, value] of Object.entries(error.fieldErrors)) {
+          translatedFieldErrors[key] = formatFundingErrorMessage(
+            value,
+            friendMap,
+            trip.currencyCode,
+            trip.currencyExponent,
+          );
+        }
+        setFieldErrors(translatedFieldErrors);
+        setSubmitError(
+          formatFundingErrorMessage(
+            error.message,
+            friendMap,
+            trip.currencyCode,
+            trip.currencyExponent,
+          ),
+        );
       } else {
-        setSubmitError(error instanceof Error ? error.message : 'Unable to save expense.');
+        const raw = error instanceof Error ? error.message : 'Unable to save expense.';
+        setSubmitError(
+          formatFundingErrorMessage(raw, friendMap, trip.currencyCode, trip.currencyExponent),
+        );
       }
     } finally {
       setSubmitting(false);
@@ -701,6 +1007,79 @@ export function ExpenseForm({
         )}
       </div>
 
+      {/* Payment Mode & Optional Funding Allocations (Stage 5) */}
+      <div className="space-y-4 border-t border-slate-100 pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-slate-700">Payment Mode &amp; Funding</p>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Metadata only — does not change Paid by, participant shares, or net balances.
+            </p>
+          </div>
+          <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800">
+            <input
+              type="checkbox"
+              checked={fundingEnabled}
+              disabled={submitting}
+              onChange={handleToggleFunding}
+              className="h-4 w-4 rounded border-slate-300 text-brand-700 focus:ring-brand-600"
+            />
+            Use funding allocations (Cash Pool / split)
+          </label>
+        </div>
+
+        {!fundingEnabled ? (
+          <div className="max-w-sm">
+            <label htmlFor="expense-payment-mode" className="block text-sm font-medium text-slate-700">
+              Payment Mode (Optional)
+            </label>
+            <select
+              id="expense-payment-mode"
+              value={paymentMode}
+              disabled={submitting}
+              onChange={(event) => {
+                const nextMode = event.target.value as ExpensePaymentMode | '';
+                setPaymentMode(nextMode);
+                lastOrdinaryPaymentModeRef.current = nextMode === '' ? null : nextMode;
+              }}
+              className="mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100"
+            >
+              {PAYMENT_MODE_OPTIONS.map((option) => (
+                <option key={option.value || 'UNSPECIFIED'} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            {fieldErrors.paymentMode && (
+              <p role="alert" className="mt-1 text-xs text-rose-700">
+                {fieldErrors.paymentMode}
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <p className="text-xs text-slate-600">
+              Expense-level payment mode is set to <strong>Unspecified</strong> while funding
+              allocations are active so each row carries its own payment mode accurately.
+            </p>
+            <ExpenseFundingSection
+              trip={trip}
+              expenseIdForKeys={initialExpense?.id ?? '__NEW__'}
+              rows={fundingRows}
+              onChangeRows={setFundingRows}
+              expenseTotalMinor={parsedAmount.ok ? parsedAmount.amountMinor : null}
+              tripFriends={tripFriends}
+              tripLinks={tripLinks}
+              allFriendsMap={friendMap}
+              cashPoolSummary={cashPoolSummary}
+              fieldErrors={fieldErrors}
+              disabled={submitting}
+              onCreateLocalId={createLocalFundingId}
+            />
+          </div>
+        )}
+      </div>
+
       <div>
         <label htmlFor="expense-notes" className="block text-sm font-medium text-slate-700">
           Notes (optional)
@@ -748,6 +1127,17 @@ export function ExpenseForm({
           setAmountRaw(formattedAmount);
         }}
         onClose={calculatorOverlay.close}
+      />
+
+      <ConfirmDialog
+        open={confirmRemoveFundingOpen}
+        title="Remove funding allocations?"
+        description="Turning off funding allocations will remove all existing funding rows when you save. Any Cash Pool funds used by this expense will be released back to contributors' available balances."
+        confirmLabel="Remove Allocations"
+        cancelLabel="Keep Allocations"
+        tone="warning"
+        onConfirm={handleConfirmRemoveFunding}
+        onCancel={() => setConfirmRemoveFundingOpen(false)}
       />
     </form>
   );

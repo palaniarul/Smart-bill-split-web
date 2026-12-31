@@ -1,8 +1,25 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, Plus, Receipt, Scale, Search, Trash2, Users, WalletCards } from 'lucide-react';
-import type { Category, Friend, Trip } from '../../domain/entities/types';
+import {
+  ChevronRight,
+  PiggyBank,
+  Plus,
+  Receipt,
+  Scale,
+  Search,
+  Trash2,
+  Users,
+  WalletCards,
+} from 'lucide-react';
+import type {
+  Category,
+  EntityId,
+  ExpenseFundingAllocation,
+  Friend,
+  Trip,
+} from '../../domain/entities/types';
 import { formatMinorAmount } from '../../domain/expenses/moneyAndSplits';
 import type { ExpenseWithParticipants } from '../../data/repositories/interfaces';
+import { summarizeExpenseFunding } from '../cashPool/cashPoolLabels';
 
 export interface ExpensesPanelProps {
   readonly trips: readonly Trip[];
@@ -12,11 +29,13 @@ export interface ExpensesPanelProps {
   readonly allFriendsMap: ReadonlyMap<string, Friend>;
   readonly categories: readonly Category[];
   readonly expenses: readonly ExpenseWithParticipants[];
+  readonly allocationsByExpenseId?: ReadonlyMap<EntityId, readonly ExpenseFundingAllocation[]>;
   readonly onAddExpense: (tripId: string) => void;
   readonly onOpenExpense: (expenseId: string) => void;
   readonly onGoToTrips: () => void;
   readonly onGoToTripFriends: (tripId: string) => void;
   readonly onOpenBalances?: (tripId: string) => void;
+  readonly onOpenCashPool?: (tripId: string) => void;
 }
 
 export function ExpensesPanel({
@@ -27,11 +46,13 @@ export function ExpensesPanel({
   allFriendsMap,
   categories,
   expenses,
+  allocationsByExpenseId,
   onAddExpense,
   onOpenExpense,
   onGoToTrips,
   onGoToTripFriends,
   onOpenBalances,
+  onOpenCashPool,
 }: ExpensesPanelProps): ReactNode {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
@@ -119,6 +140,16 @@ export function ExpensesPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {selectedTrip && onOpenCashPool && (
+              <button
+                type="button"
+                onClick={() => onOpenCashPool(selectedTrip.id)}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+              >
+                <PiggyBank className="h-4 w-4" aria-hidden="true" />
+                Cash Pool
+              </button>
+            )}
             {selectedTrip && onOpenBalances && (
               <button
                 type="button"
@@ -254,6 +285,8 @@ export function ExpensesPanel({
                   const category = expense.categoryId
                     ? categoryMap.get(expense.categoryId)
                     : undefined;
+                  const expenseAllocations = allocationsByExpenseId?.get(expense.id) ?? [];
+                  const fundingSummary = summarizeExpenseFunding(expense, expenseAllocations);
                   return (
                     <li key={expense.id}>
                       <button
@@ -285,6 +318,12 @@ export function ExpensesPanel({
                               <>
                                 <span aria-hidden="true"> · </span>
                                 <span>{category.name}</span>
+                              </>
+                            )}
+                            {fundingSummary && (
+                              <>
+                                <span aria-hidden="true"> · </span>
+                                <span className="font-medium text-brand-800">{fundingSummary}</span>
                               </>
                             )}
                           </p>

@@ -23,6 +23,7 @@ import {
 import { RECOVERY_METADATA_PAUSED_MESSAGE } from '../domain/backup/recoveryTypes';
 import type { Settlement } from '../domain/entities/types';
 import type {
+  CashPoolRepository,
   CategoryRepository,
   DatabaseHealthSnapshot,
   ExpenseRepository,
@@ -122,6 +123,7 @@ export interface AppShellProps {
   readonly friendRepository?: FriendRepository;
   readonly categoryRepository?: CategoryRepository;
   readonly expenseRepository?: ExpenseRepository;
+  readonly cashPoolRepository?: CashPoolRepository;
   readonly settlementRepository?: SettlementRepository;
   readonly loadTripSettlements?: (tripId: string) => Promise<readonly Settlement[]>;
   readonly backupService?: BackupUiService;
@@ -146,6 +148,7 @@ export function AppShell({
   friendRepository,
   categoryRepository,
   expenseRepository,
+  cashPoolRepository,
   settlementRepository,
   loadTripSettlements,
   backupService,
@@ -546,6 +549,8 @@ export function AppShell({
                 <TripsAndFriendsView
                   tripRepository={tripRepository}
                   friendRepository={friendRepository}
+                  expenseRepository={expenseRepository}
+                  cashPoolRepository={cashPoolRepository}
                   subView={resolved.subView ?? { kind: 'trips' }}
                   onNavigateHash={navigateHash}
                   onReplaceHash={replaceHash}
@@ -578,6 +583,7 @@ export function AppShell({
                       friendRepository={friendRepository}
                       categoryRepository={categoryRepository}
                       expenseRepository={expenseRepository}
+                      cashPoolRepository={cashPoolRepository}
                       subView={resolved.expensesSubView ?? { kind: 'list' }}
                       onNavigateHash={navigateHash}
                       onReplaceHash={replaceHash}
@@ -679,6 +685,7 @@ export function AppShell({
                       friendRepository={friendRepository}
                       categoryRepository={categoryRepository}
                       expenseRepository={expenseRepository}
+                      cashPoolRepository={cashPoolRepository}
                       settlementRepository={settlementRepository}
                       subView={resolved.reportsSubView ?? { kind: 'list' }}
                       onNavigateHash={navigateHash}
@@ -806,6 +813,18 @@ export function AppShell({
                         <dt className="text-xs text-slate-500">Settlements</dt>
                         <dd className="mt-1 text-lg font-semibold text-slate-900">
                           {dbStatus.snapshot.counts.settlements}
+                        </dd>
+                      </div>
+                      <div className="rounded-xl bg-slate-50 p-3">
+                        <dt className="text-xs text-slate-500">Cash Pool contributions</dt>
+                        <dd className="mt-1 text-lg font-semibold text-slate-900">
+                          {dbStatus.snapshot.counts.cashPoolContributions}
+                        </dd>
+                      </div>
+                      <div className="rounded-xl bg-slate-50 p-3">
+                        <dt className="text-xs text-slate-500">Funding allocations</dt>
+                        <dd className="mt-1 text-lg font-semibold text-slate-900">
+                          {dbStatus.snapshot.counts.expenseFundingAllocations}
                         </dd>
                       </div>
                     </dl>
