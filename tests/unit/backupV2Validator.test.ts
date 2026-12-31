@@ -621,4 +621,47 @@ describe('M6.3.1 backupV2Validator', () => {
       );
     }
   });
+
+  it('strictly rejects hybrid v2/v3 payloads containing Expense.paymentMode or Cash Pool stores (Q8)', () => {
+    const base = withDelExpenseParticipant(buildValidEnvelope());
+
+    const withPaymentMode = {
+      ...base,
+      data: {
+        ...base.data,
+        expenses: base.data.expenses.map((expense, index) =>
+          index === 0 ? { ...expense, paymentMode: null } : expense,
+        ),
+      },
+    };
+    expect(validateBackupV2Object(withPaymentMode)).toMatchObject({
+      ok: false,
+      issues: expect.arrayContaining([
+        expect.objectContaining({ code: 'UNKNOWN_FIELD', path: '$.data.expenses[0].paymentMode' }),
+      ]),
+    });
+
+    const withCashPoolStores = {
+      ...base,
+      recordCounts: {
+        ...base.recordCounts,
+        cashPoolContributions: 0,
+        expenseFundingAllocations: 0,
+      },
+      data: {
+        ...base.data,
+        cashPoolContributions: [],
+        expenseFundingAllocations: [],
+      },
+    };
+    expect(validateBackupV2Object(withCashPoolStores)).toMatchObject({
+      ok: false,
+      issues: expect.arrayContaining([
+        expect.objectContaining({ code: 'UNKNOWN_FIELD', path: '$.data.cashPoolContributions' }),
+        expect.objectContaining({ code: 'UNKNOWN_FIELD', path: '$.data.expenseFundingAllocations' }),
+        expect.objectContaining({ code: 'UNKNOWN_FIELD', path: '$.recordCounts.cashPoolContributions' }),
+        expect.objectContaining({ code: 'UNKNOWN_FIELD', path: '$.recordCounts.expenseFundingAllocations' }),
+      ]),
+    });
+  });
 });

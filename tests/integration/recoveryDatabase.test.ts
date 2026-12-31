@@ -11,7 +11,7 @@ import {
   RECOVERY_METADATA_PAUSED_MESSAGE,
   RECOVERY_SCHEMA_VERSION,
   RecoveryMetadataUnavailableError,
-  type RecoverySnapshotV1,
+  type RecoverySnapshotV1FromDexieV2,
 } from '../../src/domain/backup/recoveryTypes';
 import {
   createRecoveryDatabase,
@@ -29,7 +29,9 @@ function createTempRecoveryDb(name?: string): RecoveryDatabase {
   return db;
 }
 
-function makeSnapshot(overrides: Partial<RecoverySnapshotV1> = {}): RecoverySnapshotV1 {
+function makeSnapshot(
+  overrides: Partial<RecoverySnapshotV1FromDexieV2> = {},
+): RecoverySnapshotV1FromDexieV2 {
   return {
     recoveryFormatId: RECOVERY_FORMAT_ID,
     recoverySchemaVersion: RECOVERY_SCHEMA_VERSION,

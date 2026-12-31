@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   buildBackupFilename,
-  exportBackupV2,
-  serializeBackupV2ForDownload,
+  exportBackupV3,
+  serializeBackupV3ForDownload,
 } from '../data/backup/backupExporter';
 import { prepareBackupImportFromFile } from '../data/backup/backupImporter';
 import {
@@ -92,11 +92,11 @@ const defaultBackupService: BackupUiService = {
   getRecoveryStatus: loadRecoveryStatus,
   getCurrentCounts: async () => (await defaultHealthRepo.getHealthSnapshot()).counts,
   exportBackup: async () => {
-    const envelope = await exportBackupV2(defaultDb);
+    const envelope = await exportBackupV3(defaultDb);
     return {
       envelope,
       filename: buildBackupFilename(envelope.exportedAt),
-      jsonText: serializeBackupV2ForDownload(envelope),
+      jsonText: serializeBackupV3ForDownload(envelope),
     };
   },
   prepareImportFromFile: (file) => prepareBackupImportFromFile(file),

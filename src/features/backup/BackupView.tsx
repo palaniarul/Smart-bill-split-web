@@ -11,13 +11,13 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  BACKUP_STORE_NAMES,
-  type BackupEnvelopeV2,
-  type BackupImportResult,
-  type BackupStoreName,
+  BACKUP_V3_STORE_NAMES,
+  type BackupEnvelopeV3,
+  type BackupV3ImportResult,
+  type BackupV3StoreName,
   type BackupValidationIssue,
   type ValidatedRestorePlan,
-} from '../../domain/backup/backupV2Types';
+} from '../../domain/backup/backupV3Types';
 import {
   RECOVERY_METADATA_PAUSED_MESSAGE,
   WEB_LOCKS_UNAVAILABLE_MESSAGE,
@@ -29,7 +29,7 @@ import {
 import type { DatabaseTableCounts } from '../../data/repositories/interfaces';
 import type { RecoveryBannerStatus } from './RecoveryStatusBanner';
 
-const STORE_LABELS: Readonly<Record<BackupStoreName, string>> = {
+const STORE_LABELS: Readonly<Record<BackupV3StoreName, string>> = {
   categories: 'Categories',
   trips: 'Trips',
   friends: 'Friends',
@@ -37,14 +37,16 @@ const STORE_LABELS: Readonly<Record<BackupStoreName, string>> = {
   expenses: 'Expenses',
   expenseParticipants: 'Expense shares',
   settlements: 'Settlements',
+  cashPoolContributions: 'Cash Pool contributions',
+  expenseFundingAllocations: 'Funding allocations',
 };
 
 export interface BackupUiService {
   readonly isWebLocksSupported: () => boolean;
   readonly getRecoveryStatus: () => Promise<RecoveryBannerStatus>;
   readonly getCurrentCounts: () => Promise<DatabaseTableCounts>;
-  readonly exportBackup: () => Promise<{ readonly envelope: BackupEnvelopeV2; readonly filename: string; readonly jsonText: string }>;
-  readonly prepareImportFromFile: (file: File) => Promise<BackupImportResult>;
+  readonly exportBackup: () => Promise<{ readonly envelope: BackupEnvelopeV3; readonly filename: string; readonly jsonText: string }>;
+  readonly prepareImportFromFile: (file: File) => Promise<BackupV3ImportResult>;
   readonly executeRestore: (
     plan: ValidatedRestorePlan,
     options: { readonly confirmationText: string; readonly closeOtherTabsConfirmed: boolean },
@@ -181,8 +183,8 @@ export function BackupView({
     try {
       const { filename, jsonText, envelope } = await service.exportBackup();
       triggerJsonDownload(jsonText, filename);
-      const total = BACKUP_STORE_NAMES.reduce((sum, name) => sum + envelope.recordCounts[name], 0);
-      setExportSuccess(`Exported ${filename} (${total} records across all 7 stores).`);
+      const total = BACKUP_V3_STORE_NAMES.reduce((sum, name) => sum + envelope.recordCounts[name], 0);
+      setExportSuccess(`Exported ${filename} (${total} records across all 9 stores).`);
     } catch (error) {
       setExportError(error instanceof Error ? error.message : 'Failed to export backup.');
     } finally {
@@ -307,9 +309,9 @@ export function BackupView({
           <div>
             <h2 className="text-xl font-semibold text-slate-900">Backup &amp; Restore</h2>
             <p className="mt-1 text-sm leading-relaxed text-slate-600">
-              Export all 7 local ledger stores into a verified Backup Format v2 JSON file, or
-              perform a safe full-replacement restore with automatic pre-restore recovery snapshot
-              protection.
+              Export all 9 local ledger stores into a verified Backup Format v3 JSON file, or
+              perform a safe full-replacement restore (supports v3 and legacy v2 backups) with
+              automatic pre-restore recovery snapshot protection.
             </p>
           </div>
         </div>
@@ -436,8 +438,9 @@ export function BackupView({
               Export Complete Backup
             </h3>
             <p className="mt-1 text-sm text-slate-600">
-              Downloads a checksummed JSON file containing all 7 stores, including archived trips,
-              archived friends, and soft-deleted expenses and settlements.
+              Downloads a checksummed JSON file containing all 9 stores, including archived trips,
+              archived friends, soft-deleted expenses, settlements, Cash Pool contributions, and
+              funding allocations.
             </p>
           </div>
           <button
@@ -518,8 +521,8 @@ export function BackupView({
           Restore from Backup File (Full Replacement)
         </h3>
         <p className="mt-1 text-sm text-slate-600">
-          Select a Backup Format v2 JSON file to validate and preview before making any changes.
-          Validation performs zero database writes and does not lock your ledger.
+          Select a Backup Format v3 (or legacy v2) JSON file to validate and preview before making
+          any changes. Validation performs zero database writes and does not lock your ledger.
         </p>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -596,7 +599,10 @@ export function BackupView({
               <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div>
                   <dt className="text-emerald-700">Format / Version</dt>
-                  <dd className="mt-0.5 font-medium">v{restorePlan.backupSchemaVersion}</dd>
+                  <dd className="mt-0.5 font-medium">
+                    v{restorePlan.backupSchemaVersion}
+                    {restorePlan.normalizedFromVersion === 2 ? ' (legacy v2 → normalized to v3)' : ''}
+                  </dd>
                 </div>
                 <div>
                   <dt className="text-emerald-700">Source App Version</dt>
@@ -624,7 +630,7 @@ export function BackupView({
               </p>
             </div>
 
-            {/* Replacement Impact Table across all 7 approved stores */}
+            {/* Replacement Impact Table across all 9 approved stores */}
             <div className="overflow-hidden rounded-xl border border-slate-200">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-600">
@@ -635,7 +641,7 @@ export function BackupView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white text-slate-800">
-                  {BACKUP_STORE_NAMES.map((store) => (
+                  {BACKUP_V3_STORE_NAMES.map((store) => (
                     <tr key={store}>
                       <td className="px-4 py-2 font-medium">{STORE_LABELS[store]}</td>
                       <td className="px-4 py-2 text-right font-mono">
@@ -651,17 +657,29 @@ export function BackupView({
               <div className="border-t border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] text-slate-600">
                 Includes {restorePlan.archivedTripCount} archived trips,{' '}
                 {restorePlan.archivedFriendCount} archived friends,{' '}
-                {restorePlan.deletedExpenseCount} soft-deleted expenses, and{' '}
-                {restorePlan.deletedSettlementCount} soft-deleted settlements.
+                {restorePlan.deletedExpenseCount} soft-deleted expenses,{' '}
+                {restorePlan.deletedSettlementCount} soft-deleted settlements, and{' '}
+                {restorePlan.deletedContributionCount} soft-deleted Cash Pool contributions.
               </div>
             </div>
+
+            {restorePlan.normalizedFromVersion === 2 && (
+              <div className="rounded-xl border border-sky-200 bg-sky-50 p-3.5 text-xs text-sky-950">
+                <p className="font-semibold">Legacy v2 Backup Detected</p>
+                <p className="mt-0.5 leading-relaxed text-sky-900">
+                  The original v2 SHA-256 checksum was verified before normalization. Restoring will
+                  default existing expense payment modes to unset and clear any Cash Pool rows to
+                  match the v2 backup.
+                </p>
+              </div>
+            )}
 
             {/* Explicit Export Current Data First reminder */}
             <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <p className="font-semibold">Export Current Data First</p>
                 <p className="mt-0.5 leading-relaxed text-amber-900">
-                  Full replacement will erase all current records across all 7 stores and replace
+                  Full replacement will erase all current records across all 9 stores and replace
                   them with this backup (no merge or selective restore). Save an external backup of
                   your current ledger before continuing.
                 </p>

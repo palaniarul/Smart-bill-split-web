@@ -22,6 +22,7 @@ import type {
 
 export const BACKUP_FORMAT_ID = 'smart-split-bills-backup' as const;
 export const BACKUP_SCHEMA_VERSION = 2 as const;
+export const BACKUP_V2_SCHEMA_VERSION = 2 as const;
 export const BACKUP_INTEGRITY_ALGORITHM = 'SHA-256' as const;
 export const BACKUP_CANONICALIZATION_ID = 'sorted-keys-utf8-no-ws-v1' as const;
 
@@ -60,12 +61,17 @@ export interface BackupRecordCounts {
   readonly settlements: number;
 }
 
+/**
+ * Strict legacy Backup Format v2 Expense record (exact 13 keys — omits Dexie v3 `paymentMode`).
+ */
+export type ExpenseV2 = Omit<Expense, 'paymentMode'>;
+
 export interface BackupStoreData {
   readonly categories: readonly Category[];
   readonly trips: readonly Trip[];
   readonly friends: readonly Friend[];
   readonly tripFriends: readonly TripFriend[];
-  readonly expenses: readonly Expense[];
+  readonly expenses: readonly ExpenseV2[];
   readonly expenseParticipants: readonly ExpenseParticipant[];
   readonly settlements: readonly Settlement[];
 }
@@ -107,6 +113,9 @@ export type BackupValidationErrorCode =
   | 'INVALID_SETTLEMENT'
   | 'UNSAFE_INTEGER'
   | 'FINANCIAL_INVARIANT_FAILED'
+  | 'INVALID_CASH_POOL'
+  | 'INVALID_FUNDING_ALLOCATION'
+  | 'NEGATIVE_POOL_BALANCE'
   | 'INVALID_CHECKSUM'
   | 'CHECKSUM_UNAVAILABLE';
 

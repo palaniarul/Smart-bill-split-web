@@ -25,14 +25,22 @@ import {
   BACKUP_CANONICALIZATION_ID,
   BACKUP_FORMAT_ID,
   BACKUP_INTEGRITY_ALGORITHM,
-  BACKUP_SCHEMA_VERSION,
-  BACKUP_STORE_NAMES,
+  BACKUP_V2_SCHEMA_VERSION,
   type BackupEnvelopeV2,
-  type BackupRecordCounts,
-  type BackupStoreData,
-  type ValidatedRestorePlan,
 } from '../../domain/backup/backupV2Types';
 import { validateBackupV2Object } from '../../domain/backup/backupV2Validator';
+import {
+  BACKUP_V3_SCHEMA_VERSION,
+  BACKUP_V3_STORE_NAMES,
+  type BackupEnvelopeV3,
+  type BackupV3RecordCounts,
+  type BackupV3StoreData,
+  type ValidatedRestorePlan,
+} from '../../domain/backup/backupV3Types';
+import {
+  normalizeV2EnvelopeToV3,
+  validateBackupV3Object,
+} from '../../domain/backup/backupV3Validator';
 import { compareRecordIds, serializeCanonicalJson } from '../../domain/backup/canonicalJson';
 import {
   RECOVERY_FORMAT_ID,
@@ -117,7 +125,7 @@ export interface RestoreCompletionResult {
   readonly restoreId: string;
   readonly snapshotId: string;
   readonly restoreGeneration: number;
-  readonly recordCounts: BackupRecordCounts;
+  readonly recordCounts: BackupV3RecordCounts;
   readonly completedAt: string;
   readonly isRecoveryReplay: boolean;
 }
@@ -137,7 +145,7 @@ function sortById<T extends { readonly id: string }>(items: readonly T[]): reado
   return [...items].sort((a, b) => compareRecordIds(a.id, b.id));
 }
 
-function sortAllStoreData(data: BackupStoreData): BackupStoreData {
+function sortAllStoreData(data: BackupV3StoreData): BackupV3StoreData {
   return {
     categories: sortById(data.categories),
     trips: sortById(data.trips),
@@ -146,10 +154,12 @@ function sortAllStoreData(data: BackupStoreData): BackupStoreData {
     expenses: sortById(data.expenses),
     expenseParticipants: sortById(data.expenseParticipants),
     settlements: sortById(data.settlements),
+    cashPoolContributions: sortById(data.cashPoolContributions),
+    expenseFundingAllocations: sortById(data.expenseFundingAllocations),
   };
 }
 
-function countsFromData(data: BackupStoreData): BackupRecordCounts {
+function countsFromData(data: BackupV3StoreData): BackupV3RecordCounts {
   return {
     categories: data.categories.length,
     trips: data.trips.length,
@@ -158,11 +168,13 @@ function countsFromData(data: BackupStoreData): BackupRecordCounts {
     expenses: data.expenses.length,
     expenseParticipants: data.expenseParticipants.length,
     settlements: data.settlements.length,
+    cashPoolContributions: data.cashPoolContributions.length,
+    expenseFundingAllocations: data.expenseFundingAllocations.length,
   };
 }
 
-function countsEqual(a: BackupRecordCounts, b: BackupRecordCounts): boolean {
-  for (const store of BACKUP_STORE_NAMES) {
+function countsEqual(a: BackupV3RecordCounts, b: BackupV3RecordCounts): boolean {
+  for (const store of BACKUP_V3_STORE_NAMES) {
     if (a[store] !== b[store]) return false;
   }
   return true;
@@ -180,16 +192,16 @@ export async function computeRecoverySnapshotChecksum(snapshot: object): Promise
 }
 
 /**
- * Computes the canonical SHA-256 digest over all 7 store arrays sorted deterministically by ID.
+ * Computes the canonical SHA-256 digest over all 9 store arrays sorted deterministically by ID.
  * Used during independent Phase 3 verification to prove byte-exact fidelity.
  */
-async function computeNormalizedDataDigest(data: BackupStoreData): Promise<string> {
+async function computeNormalizedDataDigest(data: BackupV3StoreData): Promise<string> {
   const sorted = sortAllStoreData(data);
   const canonical = serializeCanonicalJson(sorted);
   return computeUtf8Sha256Hex(canonical);
 }
 
-async function readAllSevenStoresReadOnly(db: SmartSplitBillsDB): Promise<BackupStoreData> {
+async function readAllNineStoresReadOnly(db: SmartSplitBillsDB): Promise<BackupV3StoreData> {
   if (!db.isOpen()) {
     await db.open();
   }
@@ -203,18 +215,31 @@ async function readAllSevenStoresReadOnly(db: SmartSplitBillsDB): Promise<Backup
       db.expenses,
       db.expenseParticipants,
       db.settlements,
+      db.cashPoolContributions,
+      db.expenseFundingAllocations,
     ],
     async () => {
-      const [categories, trips, friends, tripFriends, expenses, expenseParticipants, settlements] =
-        await Promise.all([
-          db.categories.toArray(),
-          db.trips.toArray(),
-          db.friends.toArray(),
-          db.tripFriends.toArray(),
-          db.expenses.toArray(),
-          db.expenseParticipants.toArray(),
-          db.settlements.toArray(),
-        ]);
+      const [
+        categories,
+        trips,
+        friends,
+        tripFriends,
+        expenses,
+        expenseParticipants,
+        settlements,
+        cashPoolContributions,
+        expenseFundingAllocations,
+      ] = await Promise.all([
+        db.categories.toArray(),
+        db.trips.toArray(),
+        db.friends.toArray(),
+        db.tripFriends.toArray(),
+        db.expenses.toArray(),
+        db.expenseParticipants.toArray(),
+        db.settlements.toArray(),
+        db.cashPoolContributions.toArray(),
+        db.expenseFundingAllocations.toArray(),
+      ]);
       return {
         categories,
         trips,
@@ -223,6 +248,8 @@ async function readAllSevenStoresReadOnly(db: SmartSplitBillsDB): Promise<Backup
         expenses,
         expenseParticipants,
         settlements,
+        cashPoolContributions,
+        expenseFundingAllocations,
       };
     },
   );
@@ -266,8 +293,8 @@ async function runPhase2Phase3AndFinalize(params: {
   readonly recoveryDb: RecoveryDatabase;
   readonly restoreId: string;
   readonly snapshotId: string;
-  readonly targetData: BackupStoreData;
-  readonly targetCounts: BackupRecordCounts;
+  readonly targetData: BackupV3StoreData;
+  readonly targetCounts: BackupV3RecordCounts;
   readonly isRecoveryReplay: boolean;
 }): Promise<RestoreCompletionResult> {
   const { db, recoveryDb, restoreId, snapshotId, targetData, targetCounts, isRecoveryReplay } =
@@ -275,7 +302,7 @@ async function runPhase2Phase3AndFinalize(params: {
 
   const expectedDataDigest = await computeNormalizedDataDigest(targetData);
 
-  // PHASE 2 — Single atomic 7-store production read-write transaction.
+  // PHASE 2 — Single atomic 9-store production read-write transaction.
   // Clear child stores before parent stores; add parent stores before child stores.
   try {
     if (!db.isOpen()) {
@@ -291,18 +318,22 @@ async function runPhase2Phase3AndFinalize(params: {
         db.expenses,
         db.expenseParticipants,
         db.settlements,
+        db.cashPoolContributions,
+        db.expenseFundingAllocations,
       ],
       async () => {
-        // Clear child -> parent
+        // Clear child -> parent across all 9 stores (prevents orphan Cash Pool rows on legacy v2 restore)
+        await db.expenseFundingAllocations.clear();
         await db.expenseParticipants.clear();
         await db.settlements.clear();
+        await db.cashPoolContributions.clear();
         await db.expenses.clear();
         await db.tripFriends.clear();
         await db.friends.clear();
         await db.trips.clear();
         await db.categories.clear();
 
-        // Add parent -> child
+        // Add parent -> child across all 9 stores
         if (targetData.categories.length > 0) {
           await db.categories.bulkAdd([...targetData.categories]);
         }
@@ -315,17 +346,23 @@ async function runPhase2Phase3AndFinalize(params: {
         if (targetData.tripFriends.length > 0) {
           await db.tripFriends.bulkAdd([...targetData.tripFriends]);
         }
+        if (targetData.cashPoolContributions.length > 0) {
+          await db.cashPoolContributions.bulkAdd([...targetData.cashPoolContributions]);
+        }
         if (targetData.expenses.length > 0) {
           await db.expenses.bulkAdd([...targetData.expenses]);
         }
         if (targetData.expenseParticipants.length > 0) {
           await db.expenseParticipants.bulkAdd([...targetData.expenseParticipants]);
         }
+        if (targetData.expenseFundingAllocations.length > 0) {
+          await db.expenseFundingAllocations.bulkAdd([...targetData.expenseFundingAllocations]);
+        }
         if (targetData.settlements.length > 0) {
           await db.settlements.bulkAdd([...targetData.settlements]);
         }
 
-        // In-transaction count verification — abort entire transaction on any mismatch.
+        // In-transaction count verification across all 9 stores — abort entire transaction on any mismatch.
         const [
           categoriesCount,
           tripsCount,
@@ -334,6 +371,8 @@ async function runPhase2Phase3AndFinalize(params: {
           expensesCount,
           expenseParticipantsCount,
           settlementsCount,
+          cashPoolContributionsCount,
+          expenseFundingAllocationsCount,
         ] = await Promise.all([
           db.categories.count(),
           db.trips.count(),
@@ -342,9 +381,11 @@ async function runPhase2Phase3AndFinalize(params: {
           db.expenses.count(),
           db.expenseParticipants.count(),
           db.settlements.count(),
+          db.cashPoolContributions.count(),
+          db.expenseFundingAllocations.count(),
         ]);
 
-        const actualCounts: BackupRecordCounts = {
+        const actualCounts: BackupV3RecordCounts = {
           categories: categoriesCount,
           trips: tripsCount,
           friends: friendsCount,
@@ -352,6 +393,8 @@ async function runPhase2Phase3AndFinalize(params: {
           expenses: expensesCount,
           expenseParticipants: expenseParticipantsCount,
           settlements: settlementsCount,
+          cashPoolContributions: cashPoolContributionsCount,
+          expenseFundingAllocations: expenseFundingAllocationsCount,
         };
 
         if (!countsEqual(actualCounts, targetCounts)) {
@@ -377,7 +420,7 @@ async function runPhase2Phase3AndFinalize(params: {
 
   // PHASE 3 — Independent post-restore verification outside the Phase 2 transaction.
   try {
-    const postData = await readAllSevenStoresReadOnly(db);
+    const postData = await readAllNineStoresReadOnly(db);
     const postCounts = countsFromData(postData);
 
     if (!countsEqual(postCounts, targetCounts)) {
@@ -391,7 +434,7 @@ async function runPhase2Phase3AndFinalize(params: {
 
     const unsignedEnvelope = {
       formatId: BACKUP_FORMAT_ID,
-      backupSchemaVersion: BACKUP_SCHEMA_VERSION,
+      backupSchemaVersion: BACKUP_V3_SCHEMA_VERSION,
       appVersion: getAppVersion(),
       exportedAt: nowUtcIso(),
       sourcePlatform: 'WEB' as const,
@@ -399,7 +442,7 @@ async function runPhase2Phase3AndFinalize(params: {
       data: postData,
     };
     const envelopeSha256 = await computeBackupEnvelopeChecksum(unsignedEnvelope);
-    const syntheticEnvelope: BackupEnvelopeV2 = {
+    const syntheticEnvelope: BackupEnvelopeV3 = {
       ...unsignedEnvelope,
       integrity: {
         algorithm: BACKUP_INTEGRITY_ALGORITHM,
@@ -408,8 +451,8 @@ async function runPhase2Phase3AndFinalize(params: {
       },
     };
 
-    // Re-runs strict schema, referential integrity, split accuracy, and calculateTripBalances invariants.
-    const validation = validateBackupV2Object(syntheticEnvelope);
+    // Re-runs strict v3 schema, referential integrity, split accuracy, balance, and Cash Pool invariants.
+    const validation = validateBackupV3Object(syntheticEnvelope);
     if (!validation.ok) {
       const firstIssue = validation.issues[0]?.message ?? 'Financial invariant check failed.';
       throw new Error(`Independent post-restore validation failed: ${firstIssue}`);
@@ -565,14 +608,14 @@ export async function executeFullReplacementRestore(
       const snapshotId = generateOperationId('snapshot');
       const createdAt = nowUtcIso();
 
-      // PHASE 1A — Capture all 7 production stores in one read-only transaction.
-      let capturedData: BackupStoreData;
-      let capturedCounts: BackupRecordCounts;
+      // PHASE 1A — Capture all 9 production stores in one read-only transaction.
+      let capturedData: BackupV3StoreData;
+      let capturedCounts: BackupV3RecordCounts;
       let snapshotSha256: string;
       let pendingSnapshot: RecoverySnapshotV1;
 
       try {
-        capturedData = await readAllSevenStoresReadOnly(db);
+        capturedData = await readAllNineStoresReadOnly(db);
         capturedCounts = countsFromData(capturedData);
 
         const unsignedSnapshot = {
@@ -582,7 +625,7 @@ export async function executeFullReplacementRestore(
           restoreId,
           createdAt,
           sourceAppVersion: getAppVersion(),
-          sourceDexieSchemaVersion: 2 as const,
+          sourceDexieSchemaVersion: 3 as const,
           status: 'FAILED' as const, // Never READY until read-back verification succeeds.
           recordCounts: capturedCounts,
           data: capturedData,
@@ -641,7 +684,10 @@ export async function executeFullReplacementRestore(
             'Recovery snapshot read-back IDs did not match the active restore operation.',
           );
         }
-        if (!countsEqual(readBack.recordCounts, capturedCounts)) {
+        if (
+          readBack.sourceDexieSchemaVersion !== 3 ||
+          !countsEqual(readBack.recordCounts, capturedCounts)
+        ) {
           throw new RecoverySnapshotVerificationError(
             'Recovery snapshot read-back record counts did not match captured production counts.',
           );
@@ -824,17 +870,60 @@ export async function replayRecoverySnapshot(
         );
       }
 
-      // Build a strict Backup Format v2 envelope containing ONLY the 7 approved
-      // Backup v2 non-integrity fields (zero recovery-only or mutable `status` fields)
-      // and compute its SHA-256 using the Backup Format v2 checksum contract.
+      // Resolve target 9-store v3 data:
+      // - For legacy pre-Stage-4 snapshots (sourceDexieSchemaVersion === 2), strictly validate
+      //   the raw 7-store v2 payload (rejecting hybrid records) and normalize ONLY AFTER the
+      //   original recovery snapshot checksum above has passed.
+      // - For current snapshots (sourceDexieSchemaVersion === 3), use the 9-store data directly.
+      let targetV3Counts: BackupV3RecordCounts;
+      let targetV3Data: BackupV3StoreData;
+
+      if (snapshot.sourceDexieSchemaVersion === 2) {
+        const legacyEnvelopeForCheck: BackupEnvelopeV2 = {
+          formatId: BACKUP_FORMAT_ID,
+          backupSchemaVersion: BACKUP_V2_SCHEMA_VERSION,
+          appVersion: snapshot.sourceAppVersion,
+          exportedAt: snapshot.createdAt,
+          sourcePlatform: 'WEB',
+          recordCounts: snapshot.recordCounts,
+          data: snapshot.data,
+          integrity: {
+            algorithm: BACKUP_INTEGRITY_ALGORITHM,
+            canonicalization: BACKUP_CANONICALIZATION_ID,
+            sha256: '0'.repeat(64),
+          },
+        };
+        const legacyValidation = validateBackupV2Object(legacyEnvelopeForCheck);
+        if (!legacyValidation.ok) {
+          const firstIssue =
+            legacyValidation.issues[0]?.message ?? 'Legacy recovery snapshot failed v2 validation.';
+          throw new RestoreExecutionError(
+            `Recovery snapshot validation failed before replay. Production database was not modified: ${firstIssue}`,
+            'RECOVERY_REPLAY',
+            state.activeRestoreId,
+            state.activeSnapshotId,
+            true,
+          );
+        }
+        const normalizedV3 = normalizeV2EnvelopeToV3(legacyValidation.envelope);
+        targetV3Counts = normalizedV3.recordCounts;
+        targetV3Data = normalizedV3.data;
+      } else {
+        targetV3Counts = snapshot.recordCounts;
+        targetV3Data = snapshot.data;
+      }
+
+      // Build a strict Backup Format v3 envelope containing ONLY the 8 approved
+      // Backup v3 fields (zero recovery-only or mutable `status` fields)
+      // and compute its SHA-256 using the Backup Format v3 checksum contract.
       const unsignedEnvelope = {
         formatId: BACKUP_FORMAT_ID,
-        backupSchemaVersion: BACKUP_SCHEMA_VERSION,
+        backupSchemaVersion: BACKUP_V3_SCHEMA_VERSION,
         appVersion: snapshot.sourceAppVersion,
         exportedAt: nowUtcIso(),
         sourcePlatform: 'WEB' as const,
-        recordCounts: snapshot.recordCounts,
-        data: snapshot.data,
+        recordCounts: targetV3Counts,
+        data: targetV3Data,
       };
       let envelopeSha256: string;
       try {
@@ -842,8 +931,8 @@ export async function replayRecoverySnapshot(
       } catch (error) {
         throw new RestoreExecutionError(
           error instanceof Error
-            ? `Failed to compute Backup Format v2 checksum before replay: ${error.message}`
-            : 'Failed to compute Backup Format v2 checksum before replay.',
+            ? `Failed to compute Backup Format v3 checksum before replay: ${error.message}`
+            : 'Failed to compute Backup Format v3 checksum before replay.',
           'RECOVERY_REPLAY',
           state.activeRestoreId,
           state.activeSnapshotId,
@@ -852,7 +941,7 @@ export async function replayRecoverySnapshot(
         );
       }
 
-      const syntheticEnvelope: BackupEnvelopeV2 = {
+      const syntheticEnvelope: BackupEnvelopeV3 = {
         ...unsignedEnvelope,
         integrity: {
           algorithm: BACKUP_INTEGRITY_ALGORITHM,
@@ -861,13 +950,14 @@ export async function replayRecoverySnapshot(
         },
       };
 
-      // Run complete Backup Format v2 validation (schema, field types, duplicate IDs &
+      // Run complete Backup Format v3 validation (schema, field types, duplicate IDs &
       // composite keys, referential integrity, currency/dates/safe integers, split rules,
-      // and M4 calculateTripBalances invariants) BEFORE Phase 2 touches production data.
-      const validation = validateBackupV2Object(syntheticEnvelope);
+      // M4 calculateTripBalances invariants, and Stage 3 Cash Pool invariants)
+      // BEFORE Phase 2 touches production data.
+      const validation = validateBackupV3Object(syntheticEnvelope);
       if (!validation.ok) {
         const firstIssue =
-          validation.issues[0]?.message ?? 'Recovery snapshot failed Backup Format v2 validation.';
+          validation.issues[0]?.message ?? 'Recovery snapshot failed Backup Format v3 validation.';
         throw new RestoreExecutionError(
           `Recovery snapshot validation failed before replay. Production database was not modified: ${firstIssue}`,
           'RECOVERY_REPLAY',
@@ -877,16 +967,16 @@ export async function replayRecoverySnapshot(
         );
       }
 
-      // Independently verify the validated Backup Format v2 envelope checksum (since
-      // validateBackupV2Object() is synchronous and checks digest format only).
+      // Independently verify the validated Backup Format v3 envelope checksum (since
+      // validateBackupV3Object() is synchronous and checks digest format only).
       let verifiedEnvelopeSha256: string;
       try {
         verifiedEnvelopeSha256 = await computeBackupEnvelopeChecksum(validation.envelope);
       } catch (error) {
         throw new RestoreExecutionError(
           error instanceof Error
-            ? `Failed to verify Backup Format v2 checksum before replay: ${error.message}`
-            : 'Failed to verify Backup Format v2 checksum before replay.',
+            ? `Failed to verify Backup Format v3 checksum before replay: ${error.message}`
+            : 'Failed to verify Backup Format v3 checksum before replay.',
           'RECOVERY_REPLAY',
           state.activeRestoreId,
           state.activeSnapshotId,
@@ -897,7 +987,7 @@ export async function replayRecoverySnapshot(
 
       if (verifiedEnvelopeSha256 !== validation.envelope.integrity.sha256) {
         throw new RestoreExecutionError(
-          'Backup Format v2 envelope checksum mismatch before replay. Production database was not modified.',
+          'Backup Format v3 envelope checksum mismatch before replay. Production database was not modified.',
           'RECOVERY_REPLAY',
           state.activeRestoreId,
           state.activeSnapshotId,

@@ -59,7 +59,7 @@ import {
   type BackupValidationErrorCode,
   type BackupValidationIssue,
   type BackupValidationResult,
-  type ValidatedRestorePlan,
+  type ExpenseV2,
 } from './backupV2Types';
 
 const MAX_ISSUES = 50;
@@ -529,7 +529,7 @@ function validateTripFriend(
   };
 }
 
-function validateExpense(raw: unknown, path: string, collector: IssueCollector): Expense | null {
+function validateExpense(raw: unknown, path: string, collector: IssueCollector): ExpenseV2 | null {
   if (!isPlainRecord(raw)) {
     collector.add('SCHEMA_VIOLATION', path, 'Expense record must be a plain object.');
     return null;
@@ -1021,7 +1021,7 @@ export function validateBackupV2Object(parsed: unknown): BackupValidationResult 
   const trips: Trip[] = [];
   const friends: Friend[] = [];
   const tripFriends: TripFriend[] = [];
-  const expenses: Expense[] = [];
+  const expenses: ExpenseV2[] = [];
   const expenseParticipants: ExpenseParticipant[] = [];
   const settlements: Settlement[] = [];
 
@@ -1318,7 +1318,7 @@ export function validateBackupV2Object(parsed: unknown): BackupValidationResult 
 
   // Per-trip financial invariant checks reusing M4 calculateTripBalances verbatim.
   const friendById = new Map<EntityId, Friend>(friends.map((friend) => [friend.id, friend]));
-  const expensesByTrip = new Map<EntityId, Expense[]>();
+  const expensesByTrip = new Map<EntityId, ExpenseV2[]>();
   for (const expense of expenses) {
     const list = expensesByTrip.get(expense.tripId) ?? [];
     list.push(expense);
@@ -1367,7 +1367,7 @@ export function validateBackupV2Object(parsed: unknown): BackupValidationResult 
       const summary = calculateTripBalances({
         trip,
         friends: tripFriendRecords,
-        expenses: tripExpenses,
+        expenses: tripExpenses.map((expense): Expense => ({ ...expense, paymentMode: null })),
         expenseParticipants: tripParticipants,
         settlements: tripSettlements,
       });
@@ -1477,44 +1477,3 @@ export function validateBackupV2Text(rawText: string, byteSize: number): BackupV
   return validateBackupV2Object(parsed);
 }
 
-function freezeArrayOfRecords<T extends object>(items: readonly T[]): readonly T[] {
-  return Object.freeze(items.map((item) => Object.freeze({ ...item })));
-}
-
-/**
- * Produces an immutable `ValidatedRestorePlan` from a validated envelope and verified digest.
- */
-export function createImmutableRestorePlan(
-  envelope: BackupEnvelopeV2,
-  byteSize: number,
-  verifiedSha256: string,
-  totalRecords: number,
-): ValidatedRestorePlan {
-  const frozenCounts: BackupRecordCounts = Object.freeze({ ...envelope.recordCounts });
-  const frozenData: BackupStoreData = Object.freeze({
-    categories: freezeArrayOfRecords(envelope.data.categories),
-    trips: freezeArrayOfRecords(envelope.data.trips),
-    friends: freezeArrayOfRecords(envelope.data.friends),
-    tripFriends: freezeArrayOfRecords(envelope.data.tripFriends),
-    expenses: freezeArrayOfRecords(envelope.data.expenses),
-    expenseParticipants: freezeArrayOfRecords(envelope.data.expenseParticipants),
-    settlements: freezeArrayOfRecords(envelope.data.settlements),
-  });
-
-  return Object.freeze({
-    formatId: envelope.formatId,
-    backupSchemaVersion: envelope.backupSchemaVersion,
-    appVersion: envelope.appVersion,
-    exportedAt: envelope.exportedAt,
-    sourcePlatform: envelope.sourcePlatform,
-    recordCounts: frozenCounts,
-    totalRecords,
-    byteSize,
-    sha256: verifiedSha256,
-    data: frozenData,
-    archivedTripCount: frozenData.trips.filter((trip) => trip.archivedAt !== null).length,
-    archivedFriendCount: frozenData.friends.filter((friend) => friend.archivedAt !== null).length,
-    deletedExpenseCount: frozenData.expenses.filter((exp) => exp.deletedAt !== null).length,
-    deletedSettlementCount: frozenData.settlements.filter((s) => s.deletedAt !== null).length,
-  });
-}

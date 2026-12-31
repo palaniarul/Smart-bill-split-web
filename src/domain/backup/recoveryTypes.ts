@@ -6,9 +6,9 @@
  *
  * Independent version identifiers:
  * - APP_VERSION (build-time from package.json, currently "0.0.0")
- * - BACKUP_SCHEMA_VERSION (2)
+ * - BACKUP_V3_SCHEMA_VERSION (3; legacy read-only import supports version 2)
  * - RECOVERY_SCHEMA_VERSION (1)
- * - Dexie production schema version (2)
+ * - Dexie production schema version (3)
  */
 
 import {
@@ -19,6 +19,12 @@ import {
   type BackupStoreData,
   type BackupStoreName,
 } from './backupV2Types';
+import {
+  BACKUP_V3_STORE_NAMES,
+  type BackupV3RecordCounts,
+  type BackupV3StoreData,
+  type BackupV3StoreName,
+} from './backupV3Types';
 import { isValidLocalDateString } from '../validation/guards';
 import type { IsoUtcTimestamp } from '../entities/types';
 
@@ -69,19 +75,32 @@ export interface RecoverySnapshotIntegrity {
   readonly sha256: string;
 }
 
-export interface RecoverySnapshotV1 {
+interface RecoverySnapshotV1Base {
   readonly recoveryFormatId: typeof RECOVERY_FORMAT_ID;
   readonly recoverySchemaVersion: typeof RECOVERY_SCHEMA_VERSION;
   readonly snapshotId: string;
   readonly restoreId: string;
   readonly createdAt: IsoUtcTimestamp;
   readonly sourceAppVersion: string;
-  readonly sourceDexieSchemaVersion: 2;
   readonly status: SnapshotStatus;
-  readonly recordCounts: BackupRecordCounts;
-  readonly data: BackupStoreData;
   readonly integrity: RecoverySnapshotIntegrity;
 }
+
+export interface RecoverySnapshotV1FromDexieV2 extends RecoverySnapshotV1Base {
+  readonly sourceDexieSchemaVersion: 2;
+  readonly recordCounts: BackupRecordCounts;
+  readonly data: BackupStoreData;
+}
+
+export interface RecoverySnapshotV1FromDexieV3 extends RecoverySnapshotV1Base {
+  readonly sourceDexieSchemaVersion: 3;
+  readonly recordCounts: BackupV3RecordCounts;
+  readonly data: BackupV3StoreData;
+}
+
+export type RecoverySnapshotV1 =
+  | RecoverySnapshotV1FromDexieV2
+  | RecoverySnapshotV1FromDexieV3;
 
 export type RecoveryErrorCode =
   | 'RECOVERY_METADATA_UNAVAILABLE'
@@ -179,7 +198,8 @@ const SNAPSHOT_KEYS = new Set<string>([
   'integrity',
 ]);
 const INTEGRITY_KEYS = new Set<string>(['algorithm', 'canonicalization', 'sha256']);
-const STORE_KEYS = new Set<string>(BACKUP_STORE_NAMES);
+const V2_STORE_KEYS = new Set<string>(BACKUP_STORE_NAMES);
+const V3_STORE_KEYS = new Set<string>(BACKUP_V3_STORE_NAMES);
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
 const ISO_UTC_TIMESTAMP_REGEX = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{3})?Z$/;
 
@@ -360,7 +380,7 @@ export function validateRecoverySnapshotStructure(raw: unknown): RecoverySnapsho
   if (typeof raw.sourceAppVersion !== 'string' || raw.sourceAppVersion.trim().length === 0) {
     return { ok: false, reason: 'Recovery snapshot sourceAppVersion must be a non-empty string.' };
   }
-  if (raw.sourceDexieSchemaVersion !== 2) {
+  if (raw.sourceDexieSchemaVersion !== 2 && raw.sourceDexieSchemaVersion !== 3) {
     return {
       ok: false,
       reason: `Unsupported sourceDexieSchemaVersion "${String(raw.sourceDexieSchemaVersion)}".`,
@@ -370,14 +390,25 @@ export function validateRecoverySnapshotStructure(raw: unknown): RecoverySnapsho
     return { ok: false, reason: `Invalid recovery snapshot status "${String(raw.status)}".` };
   }
 
-  if (!isPlainRecord(raw.recordCounts) || !hasExactKeys(raw.recordCounts, STORE_KEYS)) {
-    return { ok: false, reason: 'Recovery snapshot recordCounts must contain all 7 approved stores.' };
+  const expectedStoreKeys = raw.sourceDexieSchemaVersion === 2 ? V2_STORE_KEYS : V3_STORE_KEYS;
+  const expectedStoreNames: readonly (BackupStoreName | BackupV3StoreName)[] =
+    raw.sourceDexieSchemaVersion === 2 ? BACKUP_STORE_NAMES : BACKUP_V3_STORE_NAMES;
+  const expectedCountLabel = raw.sourceDexieSchemaVersion === 2 ? 7 : 9;
+
+  if (!isPlainRecord(raw.recordCounts) || !hasExactKeys(raw.recordCounts, expectedStoreKeys)) {
+    return {
+      ok: false,
+      reason: `Recovery snapshot recordCounts must contain exact ${expectedCountLabel} approved stores for sourceDexieSchemaVersion ${raw.sourceDexieSchemaVersion}.`,
+    };
   }
-  if (!isPlainRecord(raw.data) || !hasExactKeys(raw.data, STORE_KEYS)) {
-    return { ok: false, reason: 'Recovery snapshot data must contain all 7 approved stores.' };
+  if (!isPlainRecord(raw.data) || !hasExactKeys(raw.data, expectedStoreKeys)) {
+    return {
+      ok: false,
+      reason: `Recovery snapshot data must contain exact ${expectedCountLabel} approved stores for sourceDexieSchemaVersion ${raw.sourceDexieSchemaVersion}.`,
+    };
   }
 
-  for (const store of BACKUP_STORE_NAMES as readonly BackupStoreName[]) {
+  for (const store of expectedStoreNames) {
     const count = raw.recordCounts[store];
     const list = raw.data[store];
     if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {

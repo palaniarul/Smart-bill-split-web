@@ -727,7 +727,7 @@ export function AppShell({
                   {resolved.route.key !== 'trips' && (
                     <p className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-500">
                       <strong>Offline-first MVP:</strong> Trips, friends, expenses, balances,
-                      settlements, reports, and verified Backup Format v2 export/restore are active.
+                      settlements, reports, and verified Backup Format v3 export/restore are active.
                     </p>
                   )}
                 </section>

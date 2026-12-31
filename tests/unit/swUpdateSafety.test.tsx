@@ -7,9 +7,9 @@ import {
 } from '../../src/app/swUpdateSafety';
 import {
   BACKUP_FORMAT_ID,
-  BACKUP_SCHEMA_VERSION,
+  BACKUP_V3_SCHEMA_VERSION,
   type ValidatedRestorePlan,
-} from '../../src/domain/backup/backupV2Types';
+} from '../../src/domain/backup/backupV3Types';
 import type { BackupUiService } from '../../src/features/backup/BackupView';
 import type { RecoveryBannerStatus } from '../../src/features/backup/RecoveryStatusBanner';
 import type { DatabaseHealthSnapshot } from '../../src/data/repositories/interfaces';
@@ -49,6 +49,8 @@ function makePlan(): ValidatedRestorePlan {
     expenses: 0,
     expenseParticipants: 0,
     settlements: 0,
+    cashPoolContributions: 0,
+    expenseFundingAllocations: 0,
   };
   const emptyData = {
     categories: [],
@@ -58,10 +60,13 @@ function makePlan(): ValidatedRestorePlan {
     expenses: [],
     expenseParticipants: [],
     settlements: [],
+    cashPoolContributions: [],
+    expenseFundingAllocations: [],
   };
   return {
     formatId: BACKUP_FORMAT_ID,
-    backupSchemaVersion: BACKUP_SCHEMA_VERSION,
+    backupSchemaVersion: BACKUP_V3_SCHEMA_VERSION,
+    normalizedFromVersion: null,
     appVersion: '0.0.0',
     exportedAt: '2026-12-25T00:00:00.000Z',
     sourcePlatform: 'WEB',
@@ -74,6 +79,7 @@ function makePlan(): ValidatedRestorePlan {
     archivedFriendCount: 0,
     deletedExpenseCount: 0,
     deletedSettlementCount: 0,
+    deletedContributionCount: 0,
   };
 }
 

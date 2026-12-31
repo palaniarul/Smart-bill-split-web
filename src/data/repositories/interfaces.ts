@@ -1,7 +1,7 @@
 import type {
   BackupEnvelopeV2,
-  BackupImportResult,
 } from '../../domain/backup/backupV2Types';
+import type { BackupV3ImportResult } from '../../domain/backup/backupV3Types';
 import type {
   BackupEnvelopeV1,
   CashPoolContribution,
@@ -170,8 +170,8 @@ export interface BackupRepository {
  */
 export interface BackupRepositoryV2 {
   exportAll(): Promise<BackupEnvelopeV2>;
-  prepareImportFromFile(file: File): Promise<BackupImportResult>;
-  prepareImportFromText(rawText: string, declaredByteSize?: number): Promise<BackupImportResult>;
+  prepareImportFromFile(file: File): Promise<BackupV3ImportResult>;
+  prepareImportFromText(rawText: string, declaredByteSize?: number): Promise<BackupV3ImportResult>;
 }
 
 export interface DatabaseTableCounts {

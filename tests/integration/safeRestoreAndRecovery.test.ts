@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { exportBackupV2, serializeBackupV2ForDownload } from '../../src/data/backup/backupExporter';
+import { exportBackupV3, serializeBackupV3ForDownload } from '../../src/data/backup/backupExporter';
 import { prepareBackupImportFromText } from '../../src/data/backup/backupImporter';
 import * as checksumModule from '../../src/data/backup/checksum';
 import {
@@ -26,12 +26,22 @@ import {
 } from '../../src/data/database/schema';
 import { DexieTripRepository } from '../../src/data/repositories/dexieRepositories';
 import {
+  BACKUP_CANONICALIZATION_ID,
+  BACKUP_FORMAT_ID,
+  BACKUP_INTEGRITY_ALGORITHM,
+  BACKUP_V2_SCHEMA_VERSION,
+  type BackupEnvelopeV2,
+} from '../../src/domain/backup/backupV2Types';
+import {
+  RECOVERY_FORMAT_ID,
   RECOVERY_LATEST_SNAPSHOT_KEY,
   RECOVERY_META_KEY,
+  RECOVERY_SCHEMA_VERSION,
   RestoreLockBusyError,
   RestoreRecoveryRequiredError,
   StaleTabSessionError,
   WebLocksUnavailableError,
+  type RecoverySnapshotV1FromDexieV2,
 } from '../../src/domain/backup/recoveryTypes';
 import { DEFAULT_CATEGORIES } from '../../src/domain/entities/types';
 import {
@@ -66,7 +76,17 @@ async function seedSourceLedger(
 
   await db.transaction(
     'rw',
-    [db.categories, db.trips, db.friends, db.tripFriends, db.expenses, db.expenseParticipants, db.settlements],
+    [
+      db.categories,
+      db.trips,
+      db.friends,
+      db.tripFriends,
+      db.expenses,
+      db.expenseParticipants,
+      db.settlements,
+      db.cashPoolContributions,
+      db.expenseFundingAllocations,
+    ],
     async () => {
       await db.categories.add({
         id: 'cat_custom_ferry',
@@ -185,13 +205,186 @@ async function seedSourceLedger(
           deletedAt: '2026-12-05T00:00:00.000Z',
         },
       ]);
+      await db.cashPoolContributions.bulkAdd([
+        {
+          id: 'cpc_1',
+          tripId: 'trip_goa',
+          friendId: 'f_b',
+          amountMinor: 500,
+          currencyCode: 'INR',
+          contributionDate: '2026-12-01',
+          paymentMethod: 'CASH',
+          notes: 'Goa pool',
+          createdAt: ts,
+          updatedAt: ts,
+          deletedAt: null,
+        },
+        {
+          id: 'cpc_del',
+          tripId: 'trip_goa',
+          friendId: 'f_c',
+          amountMinor: 200,
+          currencyCode: 'INR',
+          contributionDate: '2026-12-01',
+          paymentMethod: 'UPI',
+          notes: null,
+          createdAt: ts,
+          updatedAt: ts,
+          deletedAt: '2026-12-02T00:00:00.000Z',
+        },
+      ]);
+      await db.expenseFundingAllocations.bulkAdd([
+        {
+          id: 'efa_1',
+          expenseId: 'exp_1',
+          tripId: 'trip_goa',
+          sourceType: 'FRIEND_POOL',
+          contributorFriendId: 'f_b',
+          amountMinor: 40,
+          paymentMode: 'CASH',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'efa_2',
+          expenseId: 'exp_1',
+          tripId: 'trip_goa',
+          sourceType: 'FRIEND_POOL',
+          contributorFriendId: 'f_b',
+          amountMinor: 25,
+          paymentMode: 'UPI',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+        {
+          id: 'efa_3',
+          expenseId: 'exp_1',
+          tripId: 'trip_goa',
+          sourceType: 'PERSONAL',
+          contributorFriendId: null,
+          amountMinor: 35,
+          paymentMode: 'CREDIT_CARD',
+          createdAt: ts,
+          updatedAt: ts,
+        },
+      ]);
     },
   );
 }
 
+type BackupV2UnsignedEnvelope = Omit<BackupEnvelopeV2, 'integrity'>;
+
+async function buildSignedLegacyV2Backup(): Promise<BackupEnvelopeV2> {
+  const ts = '2026-12-25T03:00:00.000Z';
+  const unsigned: BackupV2UnsignedEnvelope = {
+    formatId: BACKUP_FORMAT_ID,
+    backupSchemaVersion: BACKUP_V2_SCHEMA_VERSION,
+    appVersion: '0.0.0',
+    exportedAt: '2026-12-25T03:30:00.000Z',
+    sourcePlatform: 'WEB',
+    recordCounts: {
+      categories: 1,
+      trips: 1,
+      friends: 2,
+      tripFriends: 2,
+      expenses: 1,
+      expenseParticipants: 2,
+      settlements: 0,
+    },
+    data: {
+      categories: [{ id: 'cat_food', name: 'Food & Dining', iconKey: 'utensils', sortOrder: 0, isDefault: true }],
+      trips: [
+        {
+          id: 'trip_v2',
+          name: 'Legacy V2 Trip',
+          description: null,
+          currencyCode: 'INR',
+          currencyExponent: 2,
+          startDate: '2026-12-01',
+          endDate: '2026-12-03',
+          createdAt: ts,
+          updatedAt: ts,
+          archivedAt: null,
+        },
+      ],
+      friends: [
+        { id: 'f_v2_a', displayName: 'Alice', paymentHandle: null, createdAt: ts, updatedAt: ts, archivedAt: null },
+        { id: 'f_v2_b', displayName: 'Bob', paymentHandle: null, createdAt: ts, updatedAt: ts, archivedAt: null },
+      ],
+      tripFriends: [
+        { id: 'tf_v2_1', tripId: 'trip_v2', friendId: 'f_v2_a', createdAt: ts, updatedAt: ts, archivedAt: null },
+        { id: 'tf_v2_2', tripId: 'trip_v2', friendId: 'f_v2_b', createdAt: ts, updatedAt: ts, archivedAt: null },
+      ],
+      expenses: [
+        {
+          id: 'exp_v2_1',
+          tripId: 'trip_v2',
+          description: 'Legacy lunch',
+          totalAmountMinor: 100,
+          currencyCode: 'INR',
+          payerFriendId: 'f_v2_a',
+          expenseDate: '2026-12-01',
+          splitMethod: 'EQUAL',
+          categoryId: 'cat_food',
+          notes: null,
+          createdAt: ts,
+          updatedAt: ts,
+          deletedAt: null,
+        },
+      ],
+      expenseParticipants: [
+        { id: 'ep_v2_1', expenseId: 'exp_v2_1', friendId: 'f_v2_a', shareAmountMinor: 50 },
+        { id: 'ep_v2_2', expenseId: 'exp_v2_1', friendId: 'f_v2_b', shareAmountMinor: 50 },
+      ],
+      settlements: [],
+    },
+  };
+  const sha256 = await checksumModule.computeBackupEnvelopeChecksum(unsigned);
+  return {
+    ...unsigned,
+    integrity: {
+      algorithm: BACKUP_INTEGRITY_ALGORITHM,
+      canonicalization: BACKUP_CANONICALIZATION_ID,
+      sha256,
+    },
+  };
+}
+
+async function buildSignedLegacyV2Snapshot(): Promise<RecoverySnapshotV1FromDexieV2> {
+  const backup = await buildSignedLegacyV2Backup();
+  const unsigned: Omit<RecoverySnapshotV1FromDexieV2, 'integrity'> = {
+    recoveryFormatId: RECOVERY_FORMAT_ID,
+    recoverySchemaVersion: RECOVERY_SCHEMA_VERSION,
+    snapshotId: 'snap_legacy_v2',
+    restoreId: 'rest_legacy_v2',
+    createdAt: '2026-12-25T03:45:00.000Z',
+    sourceAppVersion: '0.0.0',
+    sourceDexieSchemaVersion: 2,
+    status: 'FAILED',
+    recordCounts: backup.recordCounts,
+    data: backup.data,
+  };
+  const sha256 = await computeRecoverySnapshotChecksum({
+    ...unsigned,
+    integrity: {
+      algorithm: BACKUP_INTEGRITY_ALGORITHM,
+      canonicalization: BACKUP_CANONICALIZATION_ID,
+      sha256: '0'.repeat(64),
+    },
+  });
+  return {
+    ...unsigned,
+    integrity: {
+      algorithm: BACKUP_INTEGRITY_ALGORITHM,
+      canonicalization: BACKUP_CANONICALIZATION_ID,
+      sha256,
+    },
+  };
+}
+
 async function buildPlanFromDb(db: SmartSplitBillsDB) {
-  const envelope = await exportBackupV2(db, { exportedAt: '2026-12-25T03:30:00.000Z' });
-  const text = serializeBackupV2ForDownload(envelope);
+  const envelope = await exportBackupV3(db, { exportedAt: '2026-12-25T03:30:00.000Z' });
+  const text = serializeBackupV3ForDownload(envelope);
   const prepared = await prepareBackupImportFromText(text);
   if (!prepared.ok) {
     throw new Error(`Expected valid backup plan: ${JSON.stringify(prepared.issues)}`);
@@ -232,7 +425,7 @@ afterEach(async () => {
 });
 
 describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
-  it('performs full 7-store export -> modify -> restore round-trip, finalizes atomically, increments generation, and rejects stale tab writes', async () => {
+  it('performs full 9-store export -> modify -> restore round-trip, finalizes atomically, increments generation, and rejects stale tab writes', async () => {
     const { prodDb, recoveryDb, coordinator, trips } = setupEnv();
     await seedSourceLedger(prodDb, coordinator);
     await coordinator.initializeMountedGeneration();
@@ -262,12 +455,14 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
     expect(result.isRecoveryReplay).toBe(false);
     expect(onAfterFinalize).toHaveBeenCalledTimes(1);
 
-    // All 7 stores restored with exact fidelity (including archived, soft-deleted, custom category, legacy Friend.tripId).
-    const afterRestore = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    // All 9 stores restored with exact fidelity (including archived, soft-deleted, custom category, legacy Friend.tripId, cash pool).
+    const afterRestore = await exportBackupV3(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
     expect(afterRestore.integrity.sha256).toBe(envelope.integrity.sha256);
     expect(afterRestore.recordCounts).toEqual(envelope.recordCounts);
     expect(afterRestore.data.friends.find((f) => f.id === 'f_b')?.tripId).toBe('trip_goa');
     expect(afterRestore.data.categories.some((c) => c.id === 'cat_custom_ferry')).toBe(true);
+    expect(afterRestore.data.cashPoolContributions).toHaveLength(2);
+    expect(afterRestore.data.expenseFundingAllocations).toHaveLength(3);
 
     // Recovery DB finalized atomically: barrier cleared, generation incremented, snapshot COMPLETED.
     const metaRec = await recoveryDb.meta.get(RECOVERY_META_KEY);
@@ -602,6 +797,9 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
     bulkSpy.mockRestore();
 
     const savedSnap = (await recoveryDb.snapshots.get(RECOVERY_LATEST_SNAPSHOT_KEY))!;
+    if (savedSnap.value.sourceDexieSchemaVersion !== 3) {
+      throw new Error('Expected sourceDexieSchemaVersion === 3 snapshot');
+    }
 
     // Verify helper computes valid checksum initially
     expect(await computeRecoverySnapshotChecksum(savedSnap.value)).toBe(
@@ -640,7 +838,7 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
     expect((await recoveryDb.meta.get(RECOVERY_META_KEY))?.value.activeRestore).toBe(true);
   });
 
-  it('runs full Backup Format v2 validation before Phase 2 on recovery replay even with matching SHA-256', async () => {
+  it('runs full Backup Format v3 validation before Phase 2 on recovery replay even with matching SHA-256', async () => {
     const { prodDb, recoveryDb, coordinator } = setupEnv();
     await seedSourceLedger(prodDb, coordinator);
     const { plan } = await buildPlanFromDb(prodDb);
@@ -658,9 +856,12 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
     ).rejects.toBeInstanceOf(RestoreExecutionError);
     bulkSpy.mockRestore();
 
-    const baselineProd = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    const baselineProd = await exportBackupV3(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
     const baseMeta = (await recoveryDb.meta.get(RECOVERY_META_KEY))!.value;
     const baseSnap = (await recoveryDb.snapshots.get(RECOVERY_LATEST_SNAPSHOT_KEY))!.value;
+    if (baseSnap.sourceDexieSchemaVersion !== 3) {
+      throw new Error('Expected sourceDexieSchemaVersion === 3 snapshot');
+    }
     expect(baseMeta.activeRestore).toBe(true);
 
     async function writeResignedSnapshot(mutated: typeof baseSnap): Promise<void> {
@@ -737,6 +938,7 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
               payerFriendId: 'f_a',
               expenseDate: '2026-12-02',
               splitMethod: 'EQUAL' as const,
+              paymentMode: null,
               categoryId: DEFAULT_CATEGORIES[0]!.id,
               notes: null,
               createdAt: ts,
@@ -752,6 +954,7 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
               payerFriendId: 'f_a',
               expenseDate: '2026-12-02',
               splitMethod: 'EQUAL' as const,
+              paymentMode: null,
               categoryId: DEFAULT_CATEGORIES[0]!.id,
               notes: null,
               createdAt: ts,
@@ -776,6 +979,36 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
               ...mutated.data,
               expenses,
               expenseParticipants,
+            },
+          });
+        },
+      },
+      {
+        name: 'invalid Cash Pool state (negative derived pool balance) with valid SHA-256',
+        messageMatch: /validation failed before replay/i,
+        prepare: async () => {
+          await writeResignedSnapshot({
+            ...baseSnap,
+            data: {
+              ...baseSnap.data,
+              cashPoolContributions: baseSnap.data.cashPoolContributions.map((c) =>
+                c.id === 'cpc_1' ? { ...c, amountMinor: 10 } : c,
+              ),
+            },
+          });
+        },
+      },
+      {
+        name: 'duplicate D3 Option B FRIEND_POOL allocation mode with valid SHA-256',
+        messageMatch: /validation failed before replay/i,
+        prepare: async () => {
+          await writeResignedSnapshot({
+            ...baseSnap,
+            data: {
+              ...baseSnap.data,
+              expenseFundingAllocations: baseSnap.data.expenseFundingAllocations.map((a) =>
+                a.id === 'efa_2' ? { ...a, paymentMode: 'CASH' as const } : a,
+              ),
             },
           });
         },
@@ -823,7 +1056,7 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
       expect(rwCalls, `${testCase.name}: must not start Phase 2 rw transaction`).toHaveLength(0);
 
       // Production DB must remain byte-for-byte untouched.
-      const afterFailProd = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+      const afterFailProd = await exportBackupV3(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
       expect(afterFailProd.integrity.sha256, testCase.name).toBe(baselineProd.integrity.sha256);
 
       // Active barrier metadata must remain intact and generation unchanged.
@@ -835,7 +1068,7 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
     }
   });
 
-  it('uses distinct recovery snapshot and Backup Format v2 envelope checksum contracts with zero recovery-only fields in Backup v2 digest', async () => {
+  it('uses distinct recovery snapshot and Backup Format v3 envelope checksum contracts with zero recovery-only fields in Backup v3 digest', async () => {
     const { prodDb, recoveryDb, coordinator } = setupEnv();
     await seedSourceLedger(prodDb, coordinator);
     const { plan } = await buildPlanFromDb(prodDb);
@@ -852,7 +1085,7 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
     ).rejects.toBeInstanceOf(RestoreExecutionError);
     bulkSpy.mockRestore();
 
-    const baselineProd = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    const baselineProd = await exportBackupV3(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
     const baseMeta = (await recoveryDb.meta.get(RECOVERY_META_KEY))!.value;
     const baseSnap = (await recoveryDb.snapshots.get(RECOVERY_LATEST_SNAPSHOT_KEY))!.value;
 
@@ -875,7 +1108,7 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
         return origCompute(env);
       });
 
-    // Inject a mismatch on the 2nd (post-validateBackupV2Object verification) call:
+    // Inject a mismatch on the 2nd (post-validateBackupV3Object verification) call:
     // must reject before Phase 2, make zero prod 'rw' writes, and retain barrier.
     const txSpy = vi.spyOn(prodDb, 'transaction');
     let replayCalls = 0;
@@ -895,7 +1128,7 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
       name: 'RestoreExecutionError',
       phase: 'RECOVERY_REPLAY',
       barrierRetained: true,
-      message: expect.stringMatching(/Backup Format v2 envelope checksum mismatch/i),
+      message: expect.stringMatching(/Backup Format v3 envelope checksum mismatch/i),
     });
 
     const rwCalls = txSpy.mock.calls.filter((call) => call[0] === 'rw');
@@ -939,12 +1172,12 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
       'sourcePlatform',
     ]);
 
-    // Digest produced for Backup v2 envelope differs from recovery snapshot SHA-256.
-    const backupV2Digest = await origCompute(capturedInputs[0]!);
-    expect(backupV2Digest).not.toBe(baseSnap.integrity.sha256);
+    // Digest produced for Backup v3 envelope differs from recovery snapshot SHA-256.
+    const backupV3Digest = await origCompute(capturedInputs[0]!);
+    expect(backupV3Digest).not.toBe(baseSnap.integrity.sha256);
 
     // Production DB untouched and barrier still active.
-    const afterFailProd = await exportBackupV2(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    const afterFailProd = await exportBackupV3(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
     expect(afterFailProd.integrity.sha256).toBe(baselineProd.integrity.sha256);
     const metaAfter = (await recoveryDb.meta.get(RECOVERY_META_KEY))!.value;
     expect(metaAfter.activeRestore).toBe(true);
@@ -957,5 +1190,92 @@ describe('M6.3.3 safe full-replacement restore & recovery replay', () => {
     expect(ok.isRecoveryReplay).toBe(true);
     expect(ok.restoreGeneration).toBe(1);
     expect((await recoveryDb.meta.get(RECOVERY_META_KEY))!.value.activeRestore).toBe(false);
+  });
+
+  it('restores a legacy Backup v2 over a Dexie v3 ledger and clears all pre-existing Cash Pool rows', async () => {
+    const { prodDb, coordinator } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    await coordinator.initializeMountedGeneration();
+
+    expect(await prodDb.cashPoolContributions.count()).toBe(2);
+    expect(await prodDb.expenseFundingAllocations.count()).toBe(3);
+
+    const legacyV2 = await buildSignedLegacyV2Backup();
+    const prepared = await prepareBackupImportFromText(JSON.stringify(legacyV2));
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+
+    expect(prepared.plan.backupSchemaVersion).toBe(2);
+    expect(prepared.plan.normalizedFromVersion).toBe(2);
+    expect(prepared.plan.sha256).toBe(legacyV2.integrity.sha256);
+
+    const result = await executeFullReplacementRestore(prodDb, coordinator, prepared.plan, {
+      confirmationText: RESTORE_CONFIRMATION_PHRASE,
+      closeOtherTabsConfirmed: true,
+    });
+    expect(result.restoreGeneration).toBe(1);
+
+    expect(await prodDb.trips.count()).toBe(1);
+    expect((await prodDb.trips.get('trip_v2'))?.name).toBe('Legacy V2 Trip');
+    expect((await prodDb.expenses.get('exp_v2_1'))?.paymentMode).toBeNull();
+    expect(await prodDb.cashPoolContributions.count()).toBe(0);
+    expect(await prodDb.expenseFundingAllocations.count()).toBe(0);
+  });
+
+  it('replays a pre-Stage-4 sourceDexieSchemaVersion: 2 recovery snapshot after verifying its original v2 checksum and clears orphaned Cash Pool rows', async () => {
+    const { prodDb, recoveryDb, coordinator } = setupEnv();
+    await seedSourceLedger(prodDb, coordinator);
+    await coordinator.initializeMountedGeneration();
+
+    const baselineProd = await exportBackupV3(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    const legacySnap = await buildSignedLegacyV2Snapshot();
+
+    await recoveryDb.snapshots.put({
+      key: RECOVERY_LATEST_SNAPSHOT_KEY,
+      value: {
+        ...legacySnap,
+        data: {
+          ...legacySnap.data,
+          trips: legacySnap.data.trips.map((t) => ({ ...t, name: 'Tampered Legacy' })),
+        },
+      },
+    });
+    await recoveryDb.meta.put({
+      key: RECOVERY_META_KEY,
+      value: {
+        restoreGeneration: 0,
+        activeRestore: true,
+        activeRestoreId: legacySnap.restoreId,
+        activeSnapshotId: legacySnap.snapshotId,
+        lastRestoreId: null,
+        updatedAt: '2026-12-25T03:45:00.000Z',
+      },
+    });
+
+    // Tampered v2 snapshot MUST fail original checksum verification before normalization & zero prod writes.
+    await expect(
+      replayRecoverySnapshot(prodDb, coordinator, { closeOtherTabsConfirmed: true }),
+    ).rejects.toMatchObject({
+      name: 'RestoreExecutionError',
+      phase: 'RECOVERY_REPLAY',
+      barrierRetained: true,
+      message: expect.stringMatching(/checksum mismatch/i),
+    });
+    const afterTamper = await exportBackupV3(prodDb, { exportedAt: '2026-12-25T03:30:00.000Z' });
+    expect(afterTamper.integrity.sha256).toBe(baselineProd.integrity.sha256);
+
+    // Valid v2 snapshot normalizes to v3, replaces all 9 stores, clears orphaned Cash Pool rows, and clears barrier.
+    await recoveryDb.snapshots.put({
+      key: RECOVERY_LATEST_SNAPSHOT_KEY,
+      value: legacySnap,
+    });
+    const ok = await replayRecoverySnapshot(prodDb, coordinator, { closeOtherTabsConfirmed: true });
+    expect(ok.isRecoveryReplay).toBe(true);
+    expect(ok.restoreGeneration).toBe(1);
+    expect(await prodDb.trips.count()).toBe(1);
+    expect((await prodDb.expenses.get('exp_v2_1'))?.paymentMode).toBeNull();
+    expect(await prodDb.cashPoolContributions.count()).toBe(0);
+    expect(await prodDb.expenseFundingAllocations.count()).toBe(0);
+    expect((await recoveryDb.meta.get(RECOVERY_META_KEY))?.value.activeRestore).toBe(false);
   });
 });

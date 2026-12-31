@@ -135,5 +135,9 @@ describe('M6.3.3 BackupView & RecoveryStatusBanner rendering and safety contract
     expect(backupViewSrc).toContain('RESTORE_CONFIRMATION_PHRASE');
     expect(backupViewSrc).toContain('closeOtherTabsConfirmed');
     expect(backupViewSrc).toContain('cannot guarantee detection');
+    expect(backupViewSrc).toContain('all 9 local ledger stores');
+    expect(backupViewSrc).toContain('Backup Format v3');
+    expect(backupViewSrc).toContain('Legacy v2 Backup Detected');
+    expect(backupViewSrc).not.toContain('all 7 stores');
   });
 });

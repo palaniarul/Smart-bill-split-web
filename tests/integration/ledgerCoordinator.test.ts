@@ -17,7 +17,7 @@ import {
   StaleTabSessionError,
   WEB_LOCKS_UNAVAILABLE_MESSAGE,
   WebLocksUnavailableError,
-  type RecoverySnapshotV1,
+  type RecoverySnapshotV1FromDexieV2,
 } from '../../src/domain/backup/recoveryTypes';
 import {
   createLedgerCoordinator,
@@ -52,7 +52,9 @@ function setupPair() {
   return { prodDb, recoveryDb, coordinator, trips };
 }
 
-function makeSnapshot(overrides: Partial<RecoverySnapshotV1> = {}): RecoverySnapshotV1 {
+function makeSnapshot(
+  overrides: Partial<RecoverySnapshotV1FromDexieV2> = {},
+): RecoverySnapshotV1FromDexieV2 {
   return {
     recoveryFormatId: RECOVERY_FORMAT_ID,
     recoverySchemaVersion: RECOVERY_SCHEMA_VERSION,

@@ -11,14 +11,17 @@ import {
   validateActiveBarrierReference,
   validateRecoverySnapshotStructure,
   validateRestoreState,
-  type RecoverySnapshotV1,
+  type RecoverySnapshotV1FromDexieV2,
+  type RecoverySnapshotV1FromDexieV3,
   type RestoreState,
 } from '../../src/domain/backup/recoveryTypes';
 
 const TS = '2026-12-25T03:00:00.000Z';
 const VALID_SHA = 'a'.repeat(64);
 
-function buildValidSnapshot(overrides: Partial<RecoverySnapshotV1> = {}): RecoverySnapshotV1 {
+function buildValidSnapshot(
+  overrides: Partial<RecoverySnapshotV1FromDexieV2> = {},
+): RecoverySnapshotV1FromDexieV2 {
   return {
     recoveryFormatId: RECOVERY_FORMAT_ID,
     recoverySchemaVersion: RECOVERY_SCHEMA_VERSION,
@@ -195,5 +198,74 @@ describe('M6.3.2 recovery metadata & snapshot validation', () => {
       recordCounts: { ...buildValidSnapshot().recordCounts, trips: 1 },
     });
     expect(validateRecoverySnapshotStructure(mismatchSnap).ok).toBe(false);
+  });
+
+  it('supports both sourceDexieSchemaVersion 2 (7 stores) and 3 (9 stores) and rejects hybrid/mismatched versions', () => {
+    const validV3: RecoverySnapshotV1FromDexieV3 = {
+      recoveryFormatId: RECOVERY_FORMAT_ID,
+      recoverySchemaVersion: RECOVERY_SCHEMA_VERSION,
+      snapshotId: 'snap_v3',
+      restoreId: 'rest_v3',
+      createdAt: TS,
+      sourceAppVersion: '0.0.0',
+      sourceDexieSchemaVersion: 3,
+      status: 'READY',
+      recordCounts: {
+        categories: 0,
+        trips: 0,
+        friends: 0,
+        tripFriends: 0,
+        expenses: 0,
+        expenseParticipants: 0,
+        settlements: 0,
+        cashPoolContributions: 0,
+        expenseFundingAllocations: 0,
+      },
+      data: {
+        categories: [],
+        trips: [],
+        friends: [],
+        tripFriends: [],
+        expenses: [],
+        expenseParticipants: [],
+        settlements: [],
+        cashPoolContributions: [],
+        expenseFundingAllocations: [],
+      },
+      integrity: {
+        algorithm: BACKUP_INTEGRITY_ALGORITHM,
+        canonicalization: BACKUP_CANONICALIZATION_ID,
+        sha256: VALID_SHA,
+      },
+    };
+    expect(validateRecoverySnapshotStructure(validV3)).toEqual({ ok: true, value: validV3 });
+
+    // Unsupported version 4 rejected
+    expect(validateRecoverySnapshotStructure({ ...validV3, sourceDexieSchemaVersion: 4 }).ok).toBe(false);
+
+    // 7-store snapshot labelled version 3 rejected
+    expect(
+      validateRecoverySnapshotStructure({ ...buildValidSnapshot(), sourceDexieSchemaVersion: 3 }).ok,
+    ).toBe(false);
+
+    // 9-store snapshot labelled version 2 rejected
+    expect(
+      validateRecoverySnapshotStructure({ ...validV3, sourceDexieSchemaVersion: 2 }).ok,
+    ).toBe(false);
+
+    // Hybrid v2 snapshot containing only one Cash Pool store rejected
+    const hybridV2 = {
+      ...buildValidSnapshot(),
+      recordCounts: { ...buildValidSnapshot().recordCounts, cashPoolContributions: 0 },
+      data: { ...buildValidSnapshot().data, cashPoolContributions: [] },
+    };
+    expect(validateRecoverySnapshotStructure(hybridV2).ok).toBe(false);
+
+    // Count mismatch on Cash Pool store in v3 rejected
+    const badV3Count = {
+      ...validV3,
+      recordCounts: { ...validV3.recordCounts, expenseFundingAllocations: 2 },
+    };
+    expect(validateRecoverySnapshotStructure(badV3Count).ok).toBe(false);
   });
 });
