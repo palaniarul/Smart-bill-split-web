@@ -126,8 +126,7 @@ Previous M0–M8 milestone history and acceptance records above are preserved un
 - **Stage 1 & Stage 1.1 — Back Navigation, Unsaved-Form Protection & Navigation Hardening:** **ACCEPTED and CLOSED.** See [stage-1-acceptance.md](reports/upgrades/stage-1-acceptance.md).
 - **Stage 2 — Expense Calculator:** **ACCEPTED and CLOSED (`2026-12-30`).** See [stage-2-acceptance.md](reports/upgrades/stage-2-acceptance.md).
 - **Stage 3 — Dexie v3 & Cash Pool Domain Engine (Revision 3.1):** **ACCEPTED — CLOSED (`2026-12-30`).** D1 Option C Backup/Recovery compatibility limitations remain documented and accepted as interim boundaries. See [stage-3-acceptance.md](reports/upgrades/stage-3-acceptance.md), [stage-3-owner-decisions.md](reports/upgrades/stage-3-owner-decisions.md), [stage-3-implementation-report.md](reports/upgrades/stage-3-implementation-report.md), and [stage-3-test-report.md](reports/upgrades/stage-3-test-report.md).
-- **Stage 4 — Backup v3 & Recovery DB Compatibility:** **NEXT — DESIGN REVIEW ONLY.**
-  - **Stage 4 implementation:** **NOT AUTHORIZED.**
-- **Stage 5 — Cash Pool UI:** **NOT STARTED.**
-- **Production release:** **BLOCKED pending Stage 4 completion and verification.**
+- **Stage 4 — Backup v3 & Recovery Compatibility:** **ACCEPTED — FORMALLY CLOSED (`2027-01-01`).** Audit verdict: `CONDITIONAL PASS`; findings `F-1`–`F-6` preserved with explicit dispositions (physical-device QA `F-6` deferred to release readiness). See [stage-4-acceptance.md](reports/upgrades/stage-4-acceptance.md), [stage-4-implementation-report.md](reports/upgrades/stage-4-implementation-report.md), and [stage-4-audit-report.md](reports/upgrades/stage-4-audit-report.md).
+- **Stage 5 — Cash Pool & Payment Mode UI:** **DESIGN APPROVED BY OWNER — IMPLEMENTATION NOT STARTED.** See [stage-5-design-report.md](reports/upgrades/stage-5-design-report.md) and [stage-5-design-review-checklist.md](reports/upgrades/stage-5-design-review-checklist.md).
+- **Production release & deployment:** **NOT AUTHORIZED** (physical-device Android PWA/browser QA `F-6` remains deferred to release readiness).
 
